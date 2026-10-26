@@ -2946,6 +2946,9 @@ def mhc_combine(
         y.stride(0),
         HC=hc,
         BLOCK_H=block_h,
+        # y must match the hc_boundary kernels bitwise, built without FMA contraction;
+        # gfx1250 would contract this sum into v_pk_fma_f32.
+        enable_fp_fusion=not is_gfx1250_supported(),
     )
     return y
 
