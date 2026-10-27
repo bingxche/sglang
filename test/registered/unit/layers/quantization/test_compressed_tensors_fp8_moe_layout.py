@@ -18,7 +18,7 @@ from sglang.srt.layers.quantization.compressed_tensors.schemes import (
 )
 from sglang.srt.model_loader.loader import DefaultModelLoader
 from sglang.srt.runtime_context import get_context, get_flags, get_parallel
-from sglang.srt.utils import get_bool_env_var, is_hip
+from sglang.srt.utils import get_bool_env_var, is_gfx1250_supported, is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.layer_ut_utils import assert_output_close, init_single_process_dist
 from sglang.test.test_utils import CustomTestCase
@@ -156,6 +156,7 @@ class TestCompressedTensorsFp8MoELayout(CustomTestCase):
         self._check_runner(MoeRunnerBackend.TRITON)
 
     @unittest.skipUnless(get_bool_env_var("SGLANG_USE_AITER"), "requires AITER enabled")
+    @unittest.skipIf(is_gfx1250_supported(), "aiter has no FP8 MoE kernel on gfx1250")
     def test_aiter(self):
         self._check_runner(MoeRunnerBackend.AITER)
 
