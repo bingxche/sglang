@@ -30,6 +30,7 @@ from sglang.srt.utils import (
     get_device_capability,
     is_cpu,
     is_cuda,
+    is_gfx1250_supported,
     is_hip,
     is_musa,
     is_npu,
@@ -1563,7 +1564,10 @@ def _default_backend(
     if _is_musa:
         return "fa3" if get_device_capability() >= (3, 1) else "triton_attn"
     if _is_hip:
-        if get_device_capability() >= (9, 4) and _use_aiter:
+        # On gfx1250 aiter serves these head sizes with its own kernels; the rest fall
+        # to CK's flash_attn_varlen_func, which does not build there.
+        aiter_serves = not is_gfx1250_supported() or head_size in (64, 128, 256)
+        if get_device_capability() >= (9, 4) and _use_aiter and aiter_serves:
             return "aiter_attn"
         return "triton_attn"
     if _is_cpu and _is_cpu_amx_available:
