@@ -197,6 +197,7 @@ logger = logging.getLogger(__name__)
 
 # Use aiter mla persist design for fp8-kv cache
 _use_mla_ps_kernel = get_bool_env_var("SGLANG_AITER_MLA_PERSIST", "True")
+_is_gfx1250 = is_gfx1250_supported()
 
 # Measured on gfx950 (bf16 KV, 16 heads): 2, 4 and 8 splits keep every row bitwise
 # equal at any batch size. 8, the largest, keeps long-KV decode parallel at small
@@ -838,6 +839,35 @@ def _unified_extend_q(q: torch.Tensor, num_heads: int, head_dim: int) -> torch.T
     return q.contiguous().view(-1, num_heads, head_dim)
 
 
+def _unified_attention_pow2_heads(*, q, k, out, sinks=None, **kwargs):
+    """aiter's gfx1250 Gluon unified_attention kernels need the number of query
+    heads per KV head to be a power of 2. Pad each KV group's query heads up to
+    one, run, and copy the real heads back into ``out``."""
+    num_tokens, num_q_heads, head_dim = q.shape
+    num_kv_heads = k.shape[2]
+    ratio = num_q_heads // num_kv_heads
+    if not _is_gfx1250 or ratio & (ratio - 1) == 0:
+        return unified_attention(q=q, k=k, out=out, sinks=sinks, **kwargs)
+
+    padded_ratio = 1 << ratio.bit_length()
+    padded_q = q.new_zeros(num_tokens, num_kv_heads, padded_ratio, head_dim)
+    padded_q[:, :, :ratio] = q.view(num_tokens, num_kv_heads, ratio, head_dim)
+    padded_out = out.new_empty(num_tokens, num_kv_heads * padded_ratio, out.shape[-1])
+    if sinks is not None:
+        padded_sinks = sinks.new_zeros(num_kv_heads, padded_ratio)
+        padded_sinks[:, :ratio] = sinks.view(num_kv_heads, ratio)
+        sinks = padded_sinks.view(-1)
+    unified_attention(
+        q=padded_q.view(num_tokens, -1, head_dim),
+        k=k,
+        out=padded_out,
+        sinks=sinks,
+        **kwargs,
+    )
+    real = padded_out.view(num_tokens, num_kv_heads, padded_ratio, -1)[:, :, :ratio]
+    out.copy_(real.reshape(out.shape))
+
+
 class AiterAttnBackend(AttentionBackend):
     # kv_indptr/qo_indptr are preallocated at (req pool + 1); an extend batch
     # can never carry more seqs than the pool.
@@ -1056,7 +1086,9 @@ class AiterAttnBackend(AttentionBackend):
         )
         _require_untranslated_storage(model_runner.token_to_kv_pool, self.swa_kv_pool)
 
-        if self.use_sliding_window_kv_pool:
+        # paged_attention_ragged (cpp_itfs, GFX9-only) and the CK mha_batch_prefill
+        # have no gfx1250 implementation; drop the gfx1250 case once aiter has both.
+        if self.use_sliding_window_kv_pool or (_is_gfx1250 and not self.use_mla):
             self.use_triton_unified_attention = True
         else:
             self.use_triton_unified_attention = get_bool_env_var(
@@ -2256,7 +2288,7 @@ class AiterAttnBackend(AttentionBackend):
                 window=uni_window[0] + 1 if swa_gluon else 0,
             )
             return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
-        unified_attention(
+        _unified_attention_pow2_heads(
             q=q_u,
             k=k_paged,
             v=v_paged,
@@ -5604,7 +5636,7 @@ class AiterAttnBackend(AttentionBackend):
                     # signature num_query_heads_16/num_queries_per_kv_1). GQA head
                     # mapping here is identical to the proven decode path.
 
-                    unified_attention(
+                    _unified_attention_pow2_heads(
                         q=q_unified,
                         k=k_unified,
                         v=v_unified,
@@ -5731,7 +5763,7 @@ class AiterAttnBackend(AttentionBackend):
                     )
                 ):
                     return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
-                unified_attention(
+                _unified_attention_pow2_heads(
                     q=q.view(-1, layer.tp_q_head_num, layer.qk_head_dim),
                     k=k_cache.view(
                         -1, self.page_size, layer.tp_k_head_num, layer.qk_head_dim
@@ -6544,7 +6576,7 @@ class AiterAttnBackend(AttentionBackend):
                 if self.kv_cache_dtype == fp8_dtype:
                     q, q_descale = self._quantize_q_fp8(q)
 
-                unified_attention(
+                _unified_attention_pow2_heads(
                     q=q.view(-1, layer.tp_q_head_num, layer.qk_head_dim),
                     k=k_cache.view(
                         -1, self.page_size, layer.tp_k_head_num, layer.qk_head_dim

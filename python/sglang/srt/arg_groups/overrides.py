@@ -74,6 +74,7 @@ from sglang.srt.utils.device import (
     is_confidential_compute,
     is_fi_a2a_supported,
     is_gfx95_supported,
+    is_gfx1250_supported,
     xpu_has_xmx_support,
 )
 
@@ -2115,6 +2116,21 @@ def _page_size_default(view: Any) -> dict:
             "SGLANG_AITER_KV_CACHE_LAYOUT=vectorized_5d."
         )
         return {"page_size": 64}
+    # On gfx1250 the aiter backend runs non-MLA attention through aiter
+    # unified_attention, whose Gluon prefill reads one page per tile: page_size=1
+    # would walk the KV one token at a time. Without the extra buffer, the Mamba
+    # radix cache needs page_size=1.
+    if (
+        get_platform().is_hip
+        and is_gfx1250_supported()
+        and "aiter" in attention_backends_of(view)
+        and not use_mla_backend(view)
+        and view.mamba_radix_cache_strategy != "no_buffer"
+    ):
+        logger.info(
+            "Setting page_size=32 as default for aiter unified attention on gfx1250."
+        )
+        return {"page_size": 32}
     if not get_platform().is_musa:
         return {"page_size": 1}
     return {"page_size": 64}
