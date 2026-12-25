@@ -12,7 +12,7 @@ from sglang.srt.layers.attention.linear.utils import LinearAttnKernelBackend
 from sglang.srt.model_executor.forward_mode import ForwardMode
 from sglang.srt.runtime_context import override_platform
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils import is_hip
+from sglang.srt.utils import is_gfx1250_supported, is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.kits.attention_unittest.attention_methods.gdn_attention import (
     GDNAttentionCase,
@@ -25,8 +25,12 @@ from sglang.test.test_utils import CustomTestCase
 
 register_amd_ci(est_time=20, suite="base-b-test-1-gpu-large-amd")
 
-_has_aiter_flydsl = is_hip() and (
-    importlib.util.find_spec("aiter.ops.flydsl.linear_attention_kernels") is not None
+# aiter builds these kernels for gfx942 and gfx950 only.
+_has_aiter_flydsl = (
+    is_hip()
+    and not is_gfx1250_supported()
+    and importlib.util.find_spec("aiter.ops.flydsl.linear_attention_kernels")
+    is not None
 )
 
 
