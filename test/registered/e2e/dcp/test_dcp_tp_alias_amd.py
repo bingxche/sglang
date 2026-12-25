@@ -1,4 +1,4 @@
-"""ROCm TP8/DCP8: DCP reuses TP unless TP's QuickAllReduce is enabled.
+"""ROCm TP8/DCP8 (TP4/DCP4 on 4 GPUs): DCP reuses TP unless TP's QuickAllReduce is enabled.
 
 The tested DCP collectives (all-gather, reduce-scatter, all-to-all, all-reduce) match exact references,
 eagerly and from CUDA graph replays."""
@@ -12,13 +12,16 @@ import unittest
 
 import torch
 
+from sglang.srt.distributed.device_communicators.quick_all_reduce import (
+    qr_rocm_arch_available,
+)
 from sglang.srt.utils import is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.test_utils import CustomTestCase, terminate_and_kill_process_tree
 
 register_amd_ci(est_time=140, suite="base-c-test-large-8-gpu-amd-mi35x")
 
-WORLD = 8
+WORLD = 8 if torch.cuda.device_count() >= 8 else 4
 ROWS = 4
 COLS = 64
 # (custom all-reduce, ROCM_QUICK_REDUCE_QUANTIZATION): QR absent, QR built but disabled,
@@ -106,7 +109,8 @@ def _worker(mode: str) -> None:
     if mode == "qr-int8":
         assert qr_runs, "gfx950 TP must build an enabled QuickAllReduce here"
     if mode == "qr-disabled":
-        assert tp.qr_comm is not None and tp.qr_comm.disabled
+        # Archs without QuickAllReduce kernels never build it.
+        assert not qr_runs and (tp.qr_comm is not None) == qr_rocm_arch_available()
     if qr_runs:
         assert dcp is not tp, "DCP must not share a TP coordinator whose QR runs"
         assert dcp.qr_comm is None
@@ -114,9 +118,10 @@ def _worker(mode: str) -> None:
         assert dcp is tp, (
             "full-width DCP must reuse a TP coordinator whose QR never runs"
         )
-    # 8 MB of bf16 is inside QR's INT8 range at TP8 (4 MB up), so this is not vacuous.
+    # 8 MB of bf16 is inside QR's INT8 range at TP8 (4 MB up), and 16 MB at TP4 (16 MB up),
+    # so this is not vacuous.
     # The launcher pins ROCM_QUICK_REDUCE_CAST_BF16_TO_FP16=1, which casts bf16 to fp16.
-    probe = torch.ones(4096, 1024, dtype=torch.bfloat16, device=device)
+    probe = torch.ones(4096 * 8 // WORLD, 1024, dtype=torch.bfloat16, device=device)
     if qr_runs:
         assert tp.qr_comm.should_quick_allreduce(probe)
     method = dcp._resolve_outplace_all_reduce_method(probe)
@@ -203,6 +208,8 @@ class TestDcpTpAliasAmd(CustomTestCase):
         self._run_mode("qr-disabled")
 
     def test_dcp8_collectives_with_quick_allreduce_int8(self):
+        if not qr_rocm_arch_available():
+            self.skipTest("QuickAllReduce needs gfx94x / gfx95x")
         self._run_mode("qr-int8")
 
 

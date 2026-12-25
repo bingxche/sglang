@@ -3,6 +3,8 @@ import time
 import unittest
 from types import SimpleNamespace
 
+import torch
+
 from sglang.srt.environ import envs
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.few_shot_gsm8k import run_eval
@@ -16,6 +18,9 @@ from sglang.test.test_utils import (
 )
 
 register_amd_ci(est_time=600, suite="base-b-disaggregation-test-large-8-gpu-amd-mi35x")
+
+# TP2 x PP2 on each side needs 8 GPUs; 4 GPUs keep PP2 with TP1.
+TP_SIZE = 2 if torch.cuda.device_count() >= 8 else 1
 
 _aux_tcp_ctx = None
 
@@ -74,7 +79,7 @@ class TestDisaggregationPrefillPPAccuracy(PDDisaggregationServerBase):
             "--disaggregation-bootstrap-port",
             cls.bootstrap_port,
             "--tp-size",
-            "2",
+            str(TP_SIZE),
             "--pp-size",
             "2",
             "--disable-overlap-schedule",
@@ -98,9 +103,9 @@ class TestDisaggregationPrefillPPAccuracy(PDDisaggregationServerBase):
             "--disaggregation-bootstrap-port",
             cls.bootstrap_port,
             "--tp-size",
-            "2",
+            str(TP_SIZE),
             "--base-gpu-id",
-            "4",
+            str(2 * TP_SIZE),
             "--attention-backend",
             "aiter",
         ]
@@ -168,7 +173,7 @@ class TestDisaggregationPrefillPPDynamicChunkAccuracy(PDDisaggregationServerBase
             "--disaggregation-bootstrap-port",
             cls.bootstrap_port,
             "--tp-size",
-            "2",
+            str(TP_SIZE),
             "--pp-size",
             "2",
             "--disable-overlap-schedule",
@@ -193,9 +198,9 @@ class TestDisaggregationPrefillPPDynamicChunkAccuracy(PDDisaggregationServerBase
             "--disaggregation-bootstrap-port",
             cls.bootstrap_port,
             "--tp-size",
-            "2",
+            str(TP_SIZE),
             "--base-gpu-id",
-            "4",
+            str(2 * TP_SIZE),
             "--attention-backend",
             "aiter",
         ]
@@ -263,7 +268,7 @@ class TestDisaggregationDecodePPAccuracy(PDDisaggregationServerBase):
             "--disaggregation-bootstrap-port",
             cls.bootstrap_port,
             "--tp-size",
-            "2",
+            str(TP_SIZE),
             "--pp-size",
             "2",
             "--disable-overlap-schedule",
@@ -287,11 +292,11 @@ class TestDisaggregationDecodePPAccuracy(PDDisaggregationServerBase):
             "--disaggregation-bootstrap-port",
             cls.bootstrap_port,
             "--tp-size",
-            "2",
+            str(TP_SIZE),
             "--pp-size",
             "2",
             "--base-gpu-id",
-            "4",
+            str(2 * TP_SIZE),
             "--attention-backend",
             "aiter",
         ]

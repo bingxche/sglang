@@ -3,6 +3,7 @@ import random
 import unittest
 
 import requests
+import torch
 
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.kits.unified_radix_cache_kit import UnifiedRadixTreeTestMixin
@@ -38,7 +39,8 @@ class TestGLM52MXFP4DCP4MTPHiCache(DsaMtpServerBase, UnifiedRadixTreeTestMixin):
 
     model = GLM52_MODEL_PATH
     tp_size = 4
-    mem_fraction_static = 0.8
+    # The 1.5x host pool of four 432 GB GPUs at 0.8 would take about 1.6 TB of RAM.
+    mem_fraction_static = 0.8 if torch.cuda.device_count() >= 8 else 0.5
     gsm8k_threshold = 0.9
     # TP4 + MTP replays at KL 0.09-0.20 with or without DCP and HiCache
     # (MI355X, fp8 KV, temperature 1).

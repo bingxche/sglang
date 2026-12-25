@@ -9,6 +9,7 @@ import os
 import unittest
 
 import requests
+import torch
 
 from sglang.srt.utils import kill_process_tree
 from sglang.test.amd.few_shot import check_decode_speed, check_gsm8k
@@ -41,7 +42,7 @@ class TestKimiK25MXFP4(CustomTestCase):
             "--revision",
             KIMI_K25_MXFP4_REVISION,
             "--tp",
-            "8",
+            "8" if torch.cuda.device_count() >= 8 else "4",
             "--attention-backend",
             "aiter",
             "--kv-cache-dtype",
