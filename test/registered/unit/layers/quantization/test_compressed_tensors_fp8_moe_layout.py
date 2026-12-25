@@ -165,6 +165,8 @@ class TestCompressedTensorsFp8MoELayout(CustomTestCase):
     @unittest.skipUnless(is_gfx1250_supported(), "checks the gfx1250 fallback")
     def test_auto_falls_back_to_triton(self):
         self._check_runner(MoeRunnerBackend.AUTO, expected=MoeRunnerBackend.TRITON)
+        with self.assertRaisesRegex(ValueError, "no FP8 MoE kernel on gfx1250"):
+            self._check_runner(MoeRunnerBackend.AITER)
 
 
 if __name__ == "__main__":

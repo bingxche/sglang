@@ -49,8 +49,8 @@ __all__ = ["CompressedTensorsW8A8Fp8MoE"]
 
 _is_xpu = is_xpu()
 _is_sail = is_sail()
-_use_aiter = use_aiter()
-_is_gfx1250 = is_gfx1250_supported()
+# aiter has no FP8 MoE kernel on gfx1250
+_use_aiter = use_aiter() and not is_gfx1250_supported()
 
 if _use_aiter:
     from aiter.ops.shuffle import shuffle_weight
@@ -409,8 +409,6 @@ class CompressedTensorsW8A8Fp8MoE(CompressedTensorsMoEScheme):
         ):
             if (
                 _use_aiter
-                # aiter has no FP8 MoE kernel on gfx1250
-                and not _is_gfx1250
                 and self.weight_quant.strategy == QuantizationStrategy.CHANNEL
                 and get_moe_a2a_backend().supports_aiter()
             ):
@@ -423,6 +421,11 @@ class CompressedTensorsW8A8Fp8MoE(CompressedTensorsMoEScheme):
             else:
                 moe_runner_backend = MoeRunnerBackend.TRITON
 
+        if moe_runner_backend.is_aiter() and is_gfx1250_supported():
+            raise ValueError(
+                "aiter has no FP8 MoE kernel on gfx1250; use --moe-runner-backend "
+                "auto or triton."
+            )
         if (
             moe_runner_backend.is_aiter()
             or moe_runner_backend.is_triton()
