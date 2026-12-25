@@ -2036,11 +2036,11 @@ class AiterAttnBackend(AttentionBackend):
         dim to the next power of two and reads the same paged KV the decode path
         reads, so one kernel serves prefill and decode."""
         if is_gfx1250_supported() and (
-            layer.is_cross_attention or layer.attn_type == AttentionType.ENCODER_ONLY
+            layer.is_cross_attention or layer.attn_type != AttentionType.DECODER
         ):
             raise NotImplementedError(
                 "aiter's unified_attention is causal only; use --attention-backend "
-                "triton for encoder-only models."
+                "triton for encoder-only and bidirectional models."
             )
         bs = forward_batch.batch_size
         if self._muse_ck_block_prefill:
