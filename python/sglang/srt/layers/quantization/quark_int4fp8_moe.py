@@ -267,6 +267,10 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
         self.w13_shard_size = intermediate_size_per_partition
         self.w2_shard_size = intermediate_size_per_partition
 
+        if _use_triton and extra_weight_attrs.get("with_bias"):
+            raise NotImplementedError(
+                "quark_int4fp8_moe experts do not support bias on gfx1250."
+            )
         assert "weight_loader" in extra_weight_attrs
         original_weight_loader = extra_weight_attrs.get("weight_loader")
 

@@ -142,14 +142,9 @@ class TestMxfp4MoELayout(CustomTestCase):
 
     @unittest.skipUnless(is_gfx1250_supported(), "checks the gfx1250 layout")
     def test_aiter_reads_separate_gate_and_up_projections(self):
-        """DeepSeek's SiLU and Kimi-K3's SiTU load gate and up into the halves of w13,
-        and only K3 clears gate_up_interleaved."""
-        situ = {
-            "activation": "situ",
-            "gemm1_alpha": 4.0,
-            "gemm1_clamp_limit": 25.0,
-            "gate_up_interleaved": False,
-        }
+        """SiLU and SiTU experts load gate and up into the halves of w13, also when
+        the model leaves gate_up_interleaved at its default."""
+        situ = {"activation": "situ", "gemm1_alpha": 4.0, "gemm1_clamp_limit": 25.0}
         for activation in ({"activation": "silu"}, situ):
             with self.subTest(activation=activation["activation"]):
                 _, reference = self._run(MoeRunnerBackend.TRITON, False, **activation)
