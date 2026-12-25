@@ -9,7 +9,6 @@ from sglang.srt.layers.int4fp8_utils import (
     pack_int4_to_int32,
     quantize_fp8_scale_tensorwise,
     quantize_int4_scale_columnwise,
-    unpack_int4_to_fp8,
 )
 from sglang.srt.layers.moe import MoeRunner, MoeRunnerBackend, MoeRunnerConfig
 from sglang.srt.layers.moe.moe_runner.triton import TritonMoeQuantInfo
@@ -27,7 +26,9 @@ if TYPE_CHECKING:
     from sglang.srt.layers.moe.token_dispatcher import DispatchOutput
 
 _is_hip = is_hip()
-_is_gfx1250 = is_gfx1250_supported()
+# aiter has no INT4 MoE kernel on gfx1250. The triton runner computes the same thing
+# from the INT4 values stored as FP8, at twice the memory.
+_use_triton = is_gfx1250_supported()
 
 
 if _is_hip:
@@ -187,8 +188,12 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
 
             int4_w, int4_scale = quantize_int4_scale_columnwise(loaded_weight)
 
-            int4_w = pack_int4_to_int32(int4_w)
-            int4_scale /= fp8_scale
+            if _use_triton:
+                # FP8 holds -7..7 exactly; the INT4 scale is the whole scale.
+                int4_w = int4_w.float().to(param.dtype)
+            else:
+                int4_w = pack_int4_to_int32(int4_w)
+                int4_scale /= fp8_scale
 
             if shard_id in ["w1", "w3"]:
                 if shard_id == "w1":
@@ -270,14 +275,16 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
         )
         extra_weight_attrs["weight_loader"] = online_int4fp8_weight_loader
 
-        params_dtype = torch.uint32
         # WEIGHTS
         # INT4 MoE weight - INT32 packed
+        params_dtype, values_per_elem = torch.uint32, 8
+        if _use_triton:
+            params_dtype, values_per_elem = torch.float8_e4m3fn, 1
         w13_weight = torch.nn.Parameter(
             torch.empty(
                 num_experts,
                 2 * intermediate_size_per_partition,
-                hidden_size // 8,
+                hidden_size // values_per_elem,
                 dtype=params_dtype,
             ),
             requires_grad=False,
@@ -286,7 +293,7 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
             torch.empty(
                 num_experts,
                 hidden_size,
-                intermediate_size_per_partition // 8,
+                intermediate_size_per_partition // values_per_elem,
                 dtype=params_dtype,
             ),
             requires_grad=False,
@@ -351,6 +358,9 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
         tqdm_reset_no_print(self.online_quant_progress_bar, total=total)
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        if _use_triton:
+            return
+
         if _is_hip and not ON_GFX950:
             # CDNA3 does not support OCP FP8E4M3FN, but uses FP8E4M3FNUZ.
             # CDNA4 supports OCP FP8E4M3FN.
@@ -363,30 +373,16 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
         # TODO: and use_aiter_moe: add after triton kernel added
         # INT4-FP8 (INT4 MoE Weight, FP8 Compute)
         # Weight Permutation
-        if self.runner.runner_backend.is_aiter():
-            layer.w13_weight = torch.nn.Parameter(
-                shuffle_weight(layer.w13_weight.data, (16, 16)),
-                requires_grad=False,
-            )
-            torch.cuda.empty_cache()
-            layer.w2_weight = torch.nn.Parameter(
-                shuffle_weight(layer.w2_weight.data, (16, 16)),
-                requires_grad=False,
-            )
-            torch.cuda.empty_cache()
-        else:
-            for name in ("w13_weight", "w2_weight"):
-                experts = getattr(layer, name).data
-                setattr(
-                    layer,
-                    name,
-                    torch.nn.Parameter(
-                        torch.stack([unpack_int4_to_fp8(w) for w in experts]),
-                        requires_grad=False,
-                    ),
-                )
-                del experts
-                torch.cuda.empty_cache()
+        layer.w13_weight = torch.nn.Parameter(
+            shuffle_weight(layer.w13_weight.data, (16, 16)),
+            requires_grad=False,
+        )
+        torch.cuda.empty_cache()
+        layer.w2_weight = torch.nn.Parameter(
+            shuffle_weight(layer.w2_weight.data, (16, 16)),
+            requires_grad=False,
+        )
+        torch.cuda.empty_cache()
 
         # INT4-FP8 : offset INT4 w13_int4_scale to single w13_fp8_scale
         # Fp8 moe kernel needs single fp8 w13_fp8_scale for w13 per expert.
@@ -425,21 +421,20 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
         )
 
         self.moe_runner_config = moe_runner_config
+        supported_backend = (
+            MoeRunnerBackend.TRITON if _use_triton else MoeRunnerBackend.AITER
+        )
         moe_runner_backend = get_moe_runner_backend()
-        if moe_runner_backend.is_auto() and _is_gfx1250:
-            # aiter has no INT4 MoE kernel on gfx1250. The triton runner computes the
-            # same thing from the INT4 values stored as FP8, at twice the memory.
-            moe_runner_backend = MoeRunnerBackend.TRITON
-        elif moe_runner_backend.is_auto() and get_moe_a2a_backend().supports_aiter():
-            moe_runner_backend = MoeRunnerBackend.AITER
-
-        if moe_runner_backend.is_aiter() or (
-            _is_gfx1250 and moe_runner_backend.is_triton()
+        if moe_runner_backend.is_auto() and (
+            _use_triton or get_moe_a2a_backend().supports_aiter()
         ):
+            moe_runner_backend = supported_backend
+
+        if moe_runner_backend == supported_backend:
             self.runner = MoeRunner(moe_runner_backend, moe_runner_config)
         else:
             raise ValueError(
-                "quark_int4fp8_moe runs only on the aiter MoE runner; "
+                f"quark_int4fp8_moe runs only on the {supported_backend.value} MoE runner; "
                 f"--moe-runner-backend {moe_runner_backend.value} with "
                 f"--moe-a2a-backend {get_moe_a2a_backend().value} does not select it."
             )
@@ -461,7 +456,7 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
             f"no_combine={moe_runner_config.no_combine} is not supported."
         )
 
-        if self.runner.runner_backend.is_triton():
+        if _use_triton:
             quant_info = TritonMoeQuantInfo(
                 w13_weight=layer.w13_weight,
                 w2_weight=layer.w2_weight,
