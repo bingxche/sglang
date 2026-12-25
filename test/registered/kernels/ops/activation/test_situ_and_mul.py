@@ -8,7 +8,7 @@ from sglang.kernels.ops.activation import (
     situ_and_mul_masked_post_quant_mxfp4,
     situ_and_mul_post_quant_mxfp4,
 )
-from sglang.srt.utils import get_device_sm, is_sail
+from sglang.srt.utils import get_device_sm, is_hip, is_sail
 from sglang.test.ci.ci_register import (
     register_amd_ci,
     register_cuda_ci,
@@ -40,7 +40,8 @@ class TestSituAndMul(CustomTestCase):
     def setUpClass(cls):
         if not torch.cuda.is_available():
             raise unittest.SkipTest("CUDA is not available")
-        if not is_sail() and get_device_sm() < 100:
+        # gfx1250 reports capability 12.5, which would pass the SM check.
+        if is_hip() or (not is_sail() and get_device_sm() < 100):
             raise unittest.SkipTest("Kimi K3 compute kernels require SM100a+")
 
     def test_situ_and_mul(self):
