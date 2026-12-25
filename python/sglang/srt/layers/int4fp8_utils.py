@@ -71,3 +71,15 @@ def pack_int4_to_int32(to_pack: torch.Tensor, reorder: bool = True) -> torch.Ten
                 )
 
     return packed.view(torch.uint32)
+
+
+def unpack_int4_to_fp8(packed: torch.Tensor) -> torch.Tensor:
+    """Undo `pack_int4_to_int32` along the last dim. FP8 holds -8..7 exactly."""
+    values = torch.tensor(
+        [*range(8), *range(-8, 0)], dtype=torch.float32, device=packed.device
+    ).to(torch.float8_e4m3fn)
+    packed = packed.view(torch.uint8)
+    nibbles = torch.stack((packed & 0x0F, packed >> 4), dim=-1).flatten(-2)
+    # Nibble i holds column order_map[i]; this is the inverse of that map.
+    nibbles = nibbles.unflatten(-1, (-1, 8))[..., [0, 4, 1, 5, 2, 6, 3, 7]]
+    return values[nibbles.flatten(-2).int()]
