@@ -1,4 +1,4 @@
-"""Model-free AITER KV-write regression for MI35x, including graph replay."""
+"""Model-free AITER KV-write regression for gfx95 and gfx1250, including graph replay."""
 
 import unittest
 from types import SimpleNamespace
@@ -17,19 +17,22 @@ class TestRocmHiSparseFusedKVKernel(CustomTestCase):
     def setUpClass(cls):
         super().setUpClass()
         if not torch.version.hip or not torch.cuda.is_available():
-            raise AssertionError("The MI35x regression requires ROCm and an AMD GPU")
+            raise AssertionError("The regression requires ROCm and an AMD GPU")
         arch = torch.cuda.get_device_properties(0).gcnArchName
-        if not arch.startswith("gfx95"):
-            raise AssertionError("The MI35x regression requires gfx95 hardware")
+        if not arch.startswith(("gfx95", "gfx1250")):
+            raise AssertionError("The regression requires gfx95 or gfx1250 hardware")
 
         from sglang.srt.mem_cache.hisparse_memory_pool import HiSparseDSATokenToKVPool
         from sglang.srt.models.deepseek_common.attention_forward_methods import (
             forward_mla_rocm,
         )
 
-        if not forward_mla_rocm._use_aiter_gfx95:
+        if not (
+            forward_mla_rocm._use_aiter_gfx95
+            or forward_mla_rocm._use_gfx1250_fused_mla_rope
+        ):
             raise AssertionError(
-                "This gfx95 regression must run with the fused MLA path; "
+                "This regression must run with the fused MLA path; "
                 "set SGLANG_USE_AITER=1 before starting Python"
             )
 
@@ -51,13 +54,16 @@ class TestRocmHiSparseFusedKVKernel(CustomTestCase):
         self.pool.start_layer = 7
         self.pool.layer_transfer_counter = None
         self.pool.dtype = self.pool.store_dtype = torch.bfloat16
+        cos = torch.ones((8, 64), dtype=torch.bfloat16, device="cuda")
+        sin = torch.zeros_like(cos)
         self.attn = SimpleNamespace(
             kv_cache_dtype="bfloat16",
             current_attention_backend="dsa",
             attn_mqa=SimpleNamespace(layer_id=7, k_scale=torch.ones(1, device="cuda")),
             rotary_emb=SimpleNamespace(
-                cos_cache=torch.ones((8, 64), dtype=torch.bfloat16, device="cuda"),
-                sin_cache=torch.zeros((8, 64), dtype=torch.bfloat16, device="cuda"),
+                cos_cache=cos,
+                sin_cache=sin,
+                cos_sin_cache=torch.cat((cos, sin), dim=-1),  # what gfx1250 reads
                 is_neox_style=False,
             ),
         )
