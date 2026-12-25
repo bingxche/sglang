@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
+import triton
+from packaging import version
 from torch.nn.attention.flex_attention import create_block_mask, flex_attention
 
 from sglang.srt.layers.attention.base_attn_backend import AttentionBackend
@@ -12,6 +14,16 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 if TYPE_CHECKING:
     from sglang.srt.layers.radix_attention import RadixAttention
     from sglang.srt.model_executor.model_runner import ModelRunner
+
+# Before torch 2.13, the kernel torch picks for queries under 128 tokens calls
+# tl.make_block_ptr, which Triton 3.9 removed. BACKEND=TRITON always takes the
+# general kernel, which does not.
+_KERNEL_OPTIONS = (
+    {"BACKEND": "TRITON"}
+    if version.parse(torch.__version__).release < (2, 13)
+    and version.parse(triton.__version__).release >= (3, 9)
+    else None
+)
 
 
 class TorchFlexAttnBackend(AttentionBackend):
@@ -158,6 +170,7 @@ class TorchFlexAttnBackend(AttentionBackend):
                     block_mask=self.extend_block_masks[seq_idx],
                     scale=scaling,
                     enable_gqa=enable_gqa,
+                    kernel_options=_KERNEL_OPTIONS,
                 )
                 .squeeze(0)
                 .movedim(query.dim() - 2, 0)
@@ -227,6 +240,7 @@ class TorchFlexAttnBackend(AttentionBackend):
                     block_mask=self.decode_block_masks[seq_idx],
                     scale=scaling,
                     enable_gqa=enable_gqa,
+                    kernel_options=_KERNEL_OPTIONS,
                 )
                 .squeeze(0)
                 .movedim(query.dim() - 2, 0)
