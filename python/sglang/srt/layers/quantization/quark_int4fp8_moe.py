@@ -9,8 +9,10 @@ from sglang.srt.layers.int4fp8_utils import (
     pack_int4_to_int32,
     quantize_fp8_scale_tensorwise,
     quantize_int4_scale_columnwise,
+    unpack_int4_to_fp8,
 )
 from sglang.srt.layers.moe import MoeRunner, MoeRunnerBackend, MoeRunnerConfig
+from sglang.srt.layers.moe.moe_runner.triton import TritonMoeQuantInfo
 from sglang.srt.layers.quantization.base_config import (
     FusedMoEMethodBase,
     QuantizationConfig,
@@ -19,12 +21,13 @@ from sglang.srt.layers.quantization.base_config import (
 from sglang.srt.layers.quantization.fp8 import Fp8LinearMethod
 from sglang.srt.layers.utils.common import set_weight_attrs
 from sglang.srt.runtime_context import get_parallel
-from sglang.srt.utils import BAR_FORMAT, is_hip
+from sglang.srt.utils import BAR_FORMAT, is_gfx1250_supported, is_hip
 
 if TYPE_CHECKING:
     from sglang.srt.layers.moe.token_dispatcher import DispatchOutput
 
 _is_hip = is_hip()
+_is_gfx1250 = is_gfx1250_supported()
 
 
 if _is_hip:
@@ -360,16 +363,30 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
         # TODO: and use_aiter_moe: add after triton kernel added
         # INT4-FP8 (INT4 MoE Weight, FP8 Compute)
         # Weight Permutation
-        layer.w13_weight = torch.nn.Parameter(
-            shuffle_weight(layer.w13_weight.data, (16, 16)),
-            requires_grad=False,
-        )
-        torch.cuda.empty_cache()
-        layer.w2_weight = torch.nn.Parameter(
-            shuffle_weight(layer.w2_weight.data, (16, 16)),
-            requires_grad=False,
-        )
-        torch.cuda.empty_cache()
+        if self.runner.runner_backend.is_aiter():
+            layer.w13_weight = torch.nn.Parameter(
+                shuffle_weight(layer.w13_weight.data, (16, 16)),
+                requires_grad=False,
+            )
+            torch.cuda.empty_cache()
+            layer.w2_weight = torch.nn.Parameter(
+                shuffle_weight(layer.w2_weight.data, (16, 16)),
+                requires_grad=False,
+            )
+            torch.cuda.empty_cache()
+        else:
+            for name in ("w13_weight", "w2_weight"):
+                experts = getattr(layer, name).data
+                setattr(
+                    layer,
+                    name,
+                    torch.nn.Parameter(
+                        torch.stack([unpack_int4_to_fp8(w) for w in experts]),
+                        requires_grad=False,
+                    ),
+                )
+                del experts
+                torch.cuda.empty_cache()
 
         # INT4-FP8 : offset INT4 w13_int4_scale to single w13_fp8_scale
         # Fp8 moe kernel needs single fp8 w13_fp8_scale for w13 per expert.
@@ -409,10 +426,16 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
 
         self.moe_runner_config = moe_runner_config
         moe_runner_backend = get_moe_runner_backend()
-        if moe_runner_backend.is_auto() and get_moe_a2a_backend().supports_aiter():
+        if moe_runner_backend.is_auto() and _is_gfx1250:
+            # aiter has no INT4 MoE kernel on gfx1250. The triton runner computes the
+            # same thing from the INT4 values stored as FP8, at twice the memory.
+            moe_runner_backend = MoeRunnerBackend.TRITON
+        elif moe_runner_backend.is_auto() and get_moe_a2a_backend().supports_aiter():
             moe_runner_backend = MoeRunnerBackend.AITER
 
-        if moe_runner_backend.is_aiter():
+        if moe_runner_backend.is_aiter() or (
+            _is_gfx1250 and moe_runner_backend.is_triton()
+        ):
             self.runner = MoeRunner(moe_runner_backend, moe_runner_config)
         else:
             raise ValueError(
@@ -437,6 +460,17 @@ class QuarkInt4Fp8MoEMethod(FusedMoEMethodBase):
         assert not moe_runner_config.no_combine, (
             f"no_combine={moe_runner_config.no_combine} is not supported."
         )
+
+        if self.runner.runner_backend.is_triton():
+            quant_info = TritonMoeQuantInfo(
+                w13_weight=layer.w13_weight,
+                w2_weight=layer.w2_weight,
+                use_fp8_w8a8=True,
+                per_channel_quant=True,
+                w13_scale=layer.w13_int4_scale.unsqueeze(-1),
+                w2_scale=layer.w2_int4_scale.unsqueeze(-1),
+            )
+            return self.runner.run(dispatch_output, quant_info)
 
         quant_info = AiterMoeQuantInfo(
             w13_weight=layer.w13_weight,
