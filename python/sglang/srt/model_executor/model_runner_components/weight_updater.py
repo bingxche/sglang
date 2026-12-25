@@ -42,7 +42,6 @@ from sglang.srt.utils import (
     dynamic_import,
     get_available_gpu_memory,
     init_custom_process_group,
-    is_gfx1250_supported,
 )
 from sglang.srt.utils.network import NetworkAddress
 from sglang.srt.utils.patch_torch import monkey_patch_torch_reductions
@@ -219,21 +218,7 @@ class WeightUpdater:
             assert_weight_cache_inactive(op)
         except RuntimeError as e:
             return str(e)
-        error = _unsupported_derived_weight_cache_error(self.get_model())
-        if (
-            error is None
-            and is_gfx1250_supported()
-            and get_parallel().pp_size > 1
-            and self.model_config.quantization == "compressed-tensors"
-            and "mxfp4" in str(self.model_config.hf_config)
-        ):
-            # This stage may have no experts, but the stage that holds the MXFP4 ones
-            # refuses (Mxfp4MoEMethod), and stages must not diverge.
-            error = (
-                "Online weight updates are not supported with MXFP4 experts on "
-                "gfx1250 under pipeline parallelism."
-            )
-        return error
+        return _unsupported_derived_weight_cache_error(self.get_model())
 
     @_in_weight_scope
     def update_weights_from_disk(

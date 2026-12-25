@@ -1388,11 +1388,15 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
                 # interleaved rows. The others load w1 and w3 into halves, whatever
                 # the flag says; for SiTU gemm1_alpha is its beta.
                 config = layer.moe_runner_config
+                gpt_oss = config.activation == "silu" and config.gemm1_alpha is not None
+                # Only the GPT-OSS loader shards by whole 32-row scale blocks.
+                if not gpt_oss and layer.intermediate_size_per_partition % 32:
+                    raise ValueError(
+                        "MXFP4 experts on gfx1250 need a multiple of 32 intermediate "
+                        f"rows per rank, got {layer.intermediate_size_per_partition}."
+                    )
                 self._shuffle_aiter_gfx1250_weights(
-                    layer,
-                    gate_up_interleaved
-                    and config.activation == "silu"
-                    and config.gemm1_alpha is not None,
+                    layer, gate_up_interleaved and gpt_oss
                 )
                 return
 
