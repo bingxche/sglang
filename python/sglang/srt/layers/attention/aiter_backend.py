@@ -38,6 +38,7 @@ from sglang.srt.layers.attention.graph_variants import SeqLenBucketGraphVariants
 from sglang.srt.layers.dcp import update_local_kv_lens_for_dcp
 from sglang.srt.layers.dcp.planner import plan_dcp_decode_metadata
 from sglang.srt.layers.dp_attention import is_dp_attention_enabled
+from sglang.srt.layers.radix_attention import AttentionType
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.forward_mode import ForwardMode
 from sglang.srt.model_executor.runner_utils.capture_mode import (
@@ -808,6 +809,16 @@ def _pad_mha_prefill_kv_indices(kv_indices: torch.Tensor) -> torch.Tensor:
         return kv_indices
     pad = kv_indices[:1].expand(_MHA_PREFILL_KV_INDEX_PAD)
     return torch.cat([kv_indices, pad])
+
+
+def _reject_gfx9_only_kernels_on_gfx1250() -> None:
+    if is_gfx1250_supported():
+        raise NotImplementedError(
+            "aiter builds paged_attention_ragged and the CK batch prefill for GFX9 "
+            "only. On gfx1250 use --attention-backend triton (for a draft, "
+            "--speculative-draft-attention-backend triton), or set "
+            "SGLANG_USE_AITER_UNIFIED_ATTN=1 for causal attention."
+        )
 
 
 def _unified_extend_q(q: torch.Tensor, num_heads: int, head_dim: int) -> torch.Tensor:
@@ -2024,6 +2035,13 @@ class AiterAttnBackend(AttentionBackend):
         Gemma-4's 512-wide full-attention layers. unified_attention pads the head
         dim to the next power of two and reads the same paged KV the decode path
         reads, so one kernel serves prefill and decode."""
+        if is_gfx1250_supported() and (
+            layer.is_cross_attention or layer.attn_type != AttentionType.DECODER
+        ):
+            raise NotImplementedError(
+                "aiter's unified_attention is causal only; use --attention-backend "
+                "triton for encoder-only and bidirectional models."
+            )
         bs = forward_batch.batch_size
         if self._muse_ck_block_prefill:
             # init_forward_metadata already built both block page tables, and the
@@ -5897,6 +5915,8 @@ class AiterAttnBackend(AttentionBackend):
                     v_descale,
                 )
 
+            _reject_gfx9_only_kernels_on_gfx1250()
+
             # NHD path — original aiter paged batch_prefill.
             # TODO kkhuang-amd need to remove it when mha_batch_prefill_func support fp8-kv
             if self.kv_cache_dtype == fp8_dtype:
@@ -6527,6 +6547,7 @@ class AiterAttnBackend(AttentionBackend):
                 )
             else:
                 self._reject_paged_decode_sliding_window(layer)
+                _reject_gfx9_only_kernels_on_gfx1250()
                 # Drop FP8 KV upcast: keep paged cache in native FP8 and use ``fp8_e4m3`` for
                 # in-kernel dequant in ``paged_attention_ragged``. (HIP maps CLI e5m2/e4m3 to
                 # ``fp8_dtype``; aiter has no ``fp8_e5m2`` string.)
