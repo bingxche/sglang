@@ -408,11 +408,12 @@ def flashinfer_fa2_serves_head_dims(model_config) -> bool:
     )
 
 
-def _gfx1250_aiter_serves_mha(model_config: Any) -> bool:
-    """Whether aiter runs a non-MLA model without paged_attention_ragged and the CK
-    batch prefill, which it builds for GFX9 only. Drop once it has both for gfx1250."""
+def _gfx1250_keeps_aiter_mha(model_config: Any) -> bool:
+    """Whether a non-MLA model stays on aiter on gfx1250, although aiter builds
+    paged_attention_ragged and the CK batch prefill for GFX9 only. Drop once it has both."""
     return (
         envs.SGLANG_USE_AITER_UNIFIED_ATTN.get()
+        # No other backend reads this KV layout.
         or envs.SGLANG_AITER_KV_CACHE_LAYOUT.get().lower() == "vectorized_5d"
         # A sliding-window KV pool runs on unified_attention;
         # _hybrid_swa_memory_backend_disable drops the pool of layer_types-only models.
@@ -472,7 +473,7 @@ def get_default_attn_backend(server_args: Any, use_mla_backend: bool, model_conf
         ):
             return _sm100_mha_backend(model_config)
         elif get_platform().is_hip:
-            if is_gfx1250_supported() and not _gfx1250_aiter_serves_mha(model_config):
+            if is_gfx1250_supported() and not _gfx1250_keeps_aiter_mha(model_config):
                 return "triton"
             return "aiter"
         elif is_mps():
