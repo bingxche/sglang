@@ -62,6 +62,7 @@ from sglang.srt.utils import (
     is_cpu,
     is_flashinfer_available,
     is_gfx95_supported,
+    is_gfx1250_supported,
     is_hip,
     is_sail,
     is_xpu,
@@ -1382,6 +1383,10 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
                 layer.moe_runner_config, "gate_up_interleaved", True
             )
 
+            if is_gfx1250_supported():
+                self._shuffle_aiter_gfx1250_weights(layer, gate_up_interleaved)
+                return
+
             if gate_up_interleaved:
                 layer.w13_weight.view(torch.uint8).copy_(
                     layer.w13_weight.data.view(torch.uint8)
@@ -2364,6 +2369,47 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
         layer.w13_weight_scale = torch.nn.Parameter(w13_scale, requires_grad=False)
         layer.w2_weight_scale = torch.nn.Parameter(w2_scale, requires_grad=False)
 
+    @staticmethod
+    def _shuffle_aiter_gfx1250_weights(
+        layer: torch.nn.Module, gate_up_interleaved: bool
+    ) -> None:
+        """Preshuffle gated MXFP4 experts for AITER's gfx1250 fused_moe.
+
+        It reads w13 weights, scales and bias with gate and up rows alternating, and
+        block scales in its own n32k4 layout.
+        """
+        from aiter.ops.shuffle import moe_shuffle_scale, moe_shuffle_weight
+
+        num_local_experts, n, _ = layer.w13_weight.shape
+        interleave = not gate_up_interleaved
+        w13_bias = getattr(layer, "w13_weight_bias", None)
+        if interleave and w13_bias is not None:
+            w13_bias.data = (
+                w13_bias.data.view(-1, 2, n // 2).transpose(1, 2).reshape(-1, n)
+            )
+
+        for name, interleave_rows in (("w13", interleave), ("w2", False)):
+            weight = getattr(layer, f"{name}_weight")
+            scale = getattr(layer, f"{name}_weight_scale")
+            weight.data = moe_shuffle_weight(
+                weight.data,
+                num_local_experts,
+                is_guinterleave=interleave_rows,
+                gate_up=interleave_rows,
+            )
+            weight.is_shuffled = True
+            scale = moe_shuffle_scale(
+                scale.data,
+                num_local_experts,
+                is_guinterleave=interleave_rows,
+                gate_up=interleave_rows,
+            )
+            setattr(
+                layer,
+                f"{name}_weight_scale",
+                torch.nn.Parameter(scale, requires_grad=False),
+            )
+
     def _apply_aiter(self, layer, dispatch_output) -> CombineInput:
         """MXFP4 MoE via the AITER runner.
 
@@ -2402,7 +2448,9 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
                 x, (0, self.hidden_pad), mode="constant", value=0.0
             )
         fused_moe_kwargs = None
-        if getattr(layer, "situ_gate_up_interleaved", False):
+        if getattr(layer, "situ_gate_up_interleaved", False) or (
+            is_gfx1250_supported() and getattr(self.moe_runner_config, "is_gated", True)
+        ):
             from aiter.ops.flydsl.moe_common import GateMode
 
             fused_moe_kwargs = {"gate_mode": GateMode.INTERLEAVE.value}
