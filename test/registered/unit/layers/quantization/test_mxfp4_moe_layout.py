@@ -14,7 +14,7 @@ from sglang.srt.layers.quantization import mxfp4 as mxfp4_module
 from sglang.srt.layers.quantization.mxfp4 import Mxfp4Config, Mxfp4MoEMethod
 from sglang.srt.model_loader.loader import DefaultModelLoader
 from sglang.srt.runtime_context import get_context, get_flags, get_parallel
-from sglang.srt.utils import is_hip
+from sglang.srt.utils import is_gfx1250_supported, is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.layer_ut_utils import assert_output_close, init_single_process_dist
 from sglang.test.test_utils import CustomTestCase
@@ -61,6 +61,12 @@ def _checkpoint():
 class TestMxfp4MoELayout(CustomTestCase):
     @classmethod
     def setUpClass(cls):
+        if is_gfx1250_supported():
+            # The server sets this in handle_amd_specifics. Without it aiter quantizes
+            # the activations to fp4, while the Triton reference keeps them in bf16.
+            env = patch.dict(os.environ, {"AITER_FORCE_A8W4": "1"})
+            env.start()
+            cls.addClassCleanup(env.stop)
         init_single_process_dist(master_port=29643)
         cls.weights, cls.inputs = _checkpoint()
 
