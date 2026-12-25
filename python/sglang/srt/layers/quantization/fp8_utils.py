@@ -439,7 +439,12 @@ def use_rowwise_torch_scaled_mm():
         # torch._scaled_mm rowwise feature.
         # The condition is determined once as the operations
         # are time consuming.
-        return get_device_capability() >= (9, 4) and torch_release >= (2, 7)
+        return (
+            get_device_capability() >= (9, 4)
+            and torch_release >= (2, 7)
+            # hipBLASLt has no rowwise-scaled FP8 GEMM on gfx1250; drop once it does.
+            and not _is_gfx1250_supported
+        )
     if _is_xpu:
         # XPU's torch._scaled_mm backend supports rowwise scaling.
         return True
@@ -3337,15 +3342,19 @@ def _apply_fallback_scaled_mm(
         out_dtype=torch.float32,
     )
 
-    output = _process_scaled_mm_output(output, input_2d_shape, output_shape)
+    # Scale the 2-D product: x_scale has one row per flattened token.
+    output = _process_scaled_mm_output(
+        output, input_2d_shape, (input_2d_shape[0], output_shape[-1])
+    )
     # A single scale has no row dimension to trim, regardless of its shape.
     if x_scale.numel() > 1:
         x_scale = torch.narrow(x_scale, 0, 0, input_2d_shape[0])
 
-    output = output * x_scale * weight_scale.t()
+    # Per-channel scales are [N, 1] from a checkpoint and [1, N] when quantized online.
+    output = output * x_scale * weight_scale.reshape(1, -1)
     if bias is not None:
         output = output + bias
-    return output.to(dtype=input_dtype)
+    return output.view(*output_shape).to(dtype=input_dtype)
 
 
 def use_aiter_bpreshuffle_gemm(output_size: int) -> bool:
