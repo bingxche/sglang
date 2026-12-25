@@ -35,8 +35,7 @@ register_amd_ci(est_time=60, suite="base-b-test-1-gpu-small-amd")
 register_amd_ci(est_time=60, suite="base-b-test-1-gpu-small-amd-mi35x")
 
 _RUNNABLE = is_hip()
-# AITER has no paged_attention_ragged or CK batch prefill for gfx1250; the backend
-# serves these models through unified_attention there.
+# AITER builds paged_attention_ragged and the CK batch prefill for GFX9 only.
 _skip_on_gfx1250 = unittest.skipIf(
     is_gfx1250_supported(), "AITER lacks this kernel on gfx1250"
 )
