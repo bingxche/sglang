@@ -25,12 +25,8 @@ from sglang.test.test_utils import CustomTestCase
 
 register_amd_ci(est_time=20, suite="base-b-test-1-gpu-large-amd")
 
-# aiter builds these kernels for gfx942 and gfx950 only.
-_has_aiter_flydsl = (
-    is_hip()
-    and not is_gfx1250_supported()
-    and importlib.util.find_spec("aiter.ops.flydsl.linear_attention_kernels")
-    is not None
+_has_aiter_flydsl = is_hip() and (
+    importlib.util.find_spec("aiter.ops.flydsl.linear_attention_kernels") is not None
 )
 
 
@@ -49,6 +45,9 @@ def _verify_case(name, prefix_lens, extend_lens, num_v_heads):
 
 
 @unittest.skipIf(not _has_aiter_flydsl, "ROCm with aiter FlyDSL kernels is required")
+@unittest.skipIf(
+    is_gfx1250_supported(), "aiter builds these kernels for gfx942 and gfx950 only"
+)
 class TestAiterGDNVerifyCorrectness(CustomTestCase):
     CHAIN = _verify_case("aiter_verify_gdn_chain", (4, 7, 9), (6, 6, 6), 4)
     TREE = _verify_case("aiter_verify_gdn_tree", (5, 6), (3, 3), 2)
