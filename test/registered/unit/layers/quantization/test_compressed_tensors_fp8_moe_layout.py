@@ -58,7 +58,7 @@ class TestCompressedTensorsFp8MoELayout(CustomTestCase):
     def setUpClass(cls):
         init_single_process_dist(master_port=29639)
 
-    def _check_runner(self, backend):
+    def _check_runner(self, backend, expected=None):
         from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
         from sglang.srt.layers.moe.topk import TopKConfig, select_experts
 
@@ -88,7 +88,9 @@ class TestCompressedTensorsFp8MoELayout(CustomTestCase):
                 prefix="model.layers.0.mlp.experts",
             )
             self.assertIs(type(model.experts.scheme), CompressedTensorsW8A8Fp8MoE)
-            self.assertEqual(model.experts.scheme.runner.runner_backend, backend)
+            self.assertEqual(
+                model.experts.scheme.runner.runner_backend, expected or backend
+            )
 
             # CPU generation makes checkpoint bytes identical across GPU backends.
             gen = torch.Generator(device="cpu").manual_seed(17)
@@ -159,6 +161,10 @@ class TestCompressedTensorsFp8MoELayout(CustomTestCase):
     @unittest.skipIf(is_gfx1250_supported(), "aiter has no FP8 MoE kernel on gfx1250")
     def test_aiter(self):
         self._check_runner(MoeRunnerBackend.AITER)
+
+    @unittest.skipUnless(is_gfx1250_supported(), "checks the gfx1250 fallback")
+    def test_auto_falls_back_to_triton(self):
+        self._check_runner(MoeRunnerBackend.AUTO, expected=MoeRunnerBackend.TRITON)
 
 
 if __name__ == "__main__":

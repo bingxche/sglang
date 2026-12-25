@@ -14,7 +14,7 @@ from sglang.srt.layers.quantization.fp8_utils import normalize_e4m3fn_to_e4m3fnu
 from sglang.srt.layers.quantization.quark.schemes import QuarkMoEScheme
 from sglang.srt.layers.quantization.utils import all_close_1d, per_tensor_dequantize
 from sglang.srt.layers.utils.common import set_weight_attrs
-from sglang.srt.utils import print_info_once
+from sglang.srt.utils import is_gfx1250_supported, print_info_once
 from sglang.srt.utils.aiter import use_aiter
 
 if TYPE_CHECKING:
@@ -29,6 +29,7 @@ __all__ = ["QuarkW8A8FP8MoE"]
 
 _is_fp8_fnuz = is_fp8_fnuz()
 _use_aiter = use_aiter()
+_is_gfx1250 = is_gfx1250_supported()
 if _use_aiter:
     from aiter.ops.shuffle import shuffle_weight
 
@@ -271,7 +272,11 @@ class QuarkW8A8FP8MoE(QuarkMoEScheme):
             _use_aiter
             and self.is_weight_per_channel
             and a2a_supports_aiter
-            and (moe_runner_backend.is_auto() or moe_runner_backend.is_aiter())
+            and (
+                # aiter has no FP8 MoE kernel on gfx1250
+                (moe_runner_backend.is_auto() and not _is_gfx1250)
+                or moe_runner_backend.is_aiter()
+            )
         )
         self.runner = MoeRunner(
             MoeRunnerBackend.AITER if use_aiter_runner else MoeRunnerBackend.TRITON,
