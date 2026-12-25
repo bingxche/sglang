@@ -8,7 +8,7 @@ from sglang.kernels.ops.activation import (
     situ_and_mul_masked_post_quant_mxfp4,
     situ_and_mul_post_quant_mxfp4,
 )
-from sglang.srt.utils import get_device_sm, is_hip, is_sail
+from sglang.srt.utils import get_device_sm, is_gfx1250_supported, is_sail
 from sglang.test.ci.ci_register import (
     register_amd_ci,
     register_cuda_ci,
@@ -21,6 +21,11 @@ register_cuda_ci(est_time=70, stage="base-b-kernel-unit", runner_config="4-gpu-b
 register_amd_ci(est_time=10, stage="base-a-jit-kernel-unit", runner_config="amd")
 # backend-specific: SAIL FP4 instructions and the DeepEP masked SiTU ABI.
 register_ppu_ci(est_time=70, suite="extra-test-1-gpu-ppu")
+
+# gfx1250 reports capability 12.5, which passes the SM100 check below.
+skip_cuda_only_kernel = unittest.skipIf(
+    is_gfx1250_supported(), "the masked and MXFP4 kernels are CUDA-only"
+)
 
 _BETA = 4.0
 _LINEAR_BETA = 25.0
@@ -40,8 +45,7 @@ class TestSituAndMul(CustomTestCase):
     def setUpClass(cls):
         if not torch.cuda.is_available():
             raise unittest.SkipTest("CUDA is not available")
-        # gfx1250 reports capability 12.5, which would pass the SM check.
-        if is_hip() or (not is_sail() and get_device_sm() < 100):
+        if not is_sail() and get_device_sm() < 100:
             raise unittest.SkipTest("Kimi K3 compute kernels require SM100a+")
 
     def test_situ_and_mul(self):
@@ -70,6 +74,7 @@ class TestSituAndMul(CustomTestCase):
             atol=4e-2,
         )
 
+    @skip_cuda_only_kernel
     def test_masked_situ_preserves_padding_and_ignores_expected_m_limit(self):
         """expected_m=2 must not truncate the 128 valid rows, and empty experts must
         not overwrite the padding."""
@@ -103,6 +108,7 @@ class TestSituAndMul(CustomTestCase):
                         atol=0,
                     )
 
+    @skip_cuda_only_kernel
     @unittest.skipIf(
         get_device_sm() < 89,
         "The e2m1 conversion PTX instructions require SM89+ devices.",
@@ -216,6 +222,7 @@ class TestSituAndMul(CustomTestCase):
                 # error stays within one scale.
                 self.assertLessEqual(normalized_error.max().item(), 1.05)
 
+    @skip_cuda_only_kernel
     def test_masked_empty_and_alignment_contract(self):
         for experts, tokens in ((0, 3), (2, 0)):
             x = torch.empty((experts, tokens, 512), device="cuda", dtype=torch.bfloat16)

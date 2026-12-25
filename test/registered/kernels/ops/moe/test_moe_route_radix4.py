@@ -16,7 +16,7 @@ import sys
 import pytest
 import torch
 
-from sglang.srt.utils import is_hip
+from sglang.srt.utils import is_gfx1250_supported, is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 
 if not is_hip():
@@ -27,7 +27,7 @@ if not torch.cuda.is_available():
 from sglang.kernels.ops.moe import moe_route_radix4
 
 if not moe_route_radix4.supported_hardware():
-    if __name__ == "__main__":
+    if __name__ == "__main__" and is_gfx1250_supported():
         # Run as a script (as run_suite.py does), a module-level skip exits 1.
         print("SKIPPED: the kernel targets gfx942/gfx950.")
         sys.exit(0)

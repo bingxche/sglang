@@ -391,9 +391,6 @@ def _model_inverse_rope(x, freqs_real, positions):
 
 
 @unittest.skipUnless(is_hip(), "HIP radix backend")
-@unittest.skipIf(
-    is_gfx1250_supported(), "aiter's gfx1250 sparse decode does not take this cache"
-)
 class TestDecodeSelectionOrder(CustomTestCase):
     """The HIP decode top-k must be ordered by position, not slot: the aiter sparse
     kernel sums in list order, so a slot-ordered row makes the attention bits depend
@@ -445,6 +442,8 @@ class TestDecodeSelectionOrder(CustomTestCase):
                 [torch.arange(0, 356, device=dev), torch.arange(357, 513, device=dev)]
             ).to(torch.int32)
             torch.testing.assert_close(raw_indices[0], expected_positions)
+            if is_gfx1250_supported():
+                continue  # aiter's sparse decode does not take this packed cache there
             out, _ = aiter_sparse_decode_fwd(
                 q=q,
                 k_cache=cache.view(8, PAGE, 1, BYTES),
@@ -455,9 +454,10 @@ class TestDecodeSelectionOrder(CustomTestCase):
                 extra_indices_in_kvcache=page_indices.view(1, 1, 512),
             )
             outs.append(out.clone())
-        self.assertTrue(
-            torch.equal(outs[0], outs[1]), "attention bits follow the page layout"
-        )
+        if outs:
+            self.assertTrue(
+                torch.equal(outs[0], outs[1]), "attention bits follow the page layout"
+            )
 
 
 @unittest.skipIf(not is_hip(), "HIP only")

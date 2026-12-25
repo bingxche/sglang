@@ -19,7 +19,7 @@ from sglang.kernels.ops.mamba.causal_conv1d_triton import (
 )
 from sglang.srt.layers.attention.linear.kda_backend import KDAAttnBackend
 from sglang.srt.layers.attention.linear.kda_backend_hip import kda_chain_verify_gfx950
-from sglang.srt.utils import is_gfx95_supported
+from sglang.srt.utils import is_gfx95_supported, is_gfx1250_supported
 from sglang.test.ci.ci_register import register_amd_ci, register_cuda_ci
 
 register_cuda_ci(est_time=90, stage="base-b-kernel-unit", runner_config="1-gpu-small")
@@ -286,12 +286,11 @@ def test_glm_fp32_weights_match_unfused_reference(case_index):
     _compare_case(_CASES[case_index], weight_dtype=torch.float32)
 
 
-@pytest.mark.skipif(
-    not torch.version.hip or torch.cuda.get_device_properties(0).warp_size != 64,
-    reason="ROCm default launch shape on wave64 GPUs",
-)
+@pytest.mark.skipif(not torch.version.hip, reason="ROCm default launch shape")
 @pytest.mark.parametrize("case_index", [8, 9])
 def test_glm_fp32_weights_bit_exact_on_rocm(case_index):
+    if case_index == 9 and is_gfx1250_supported():
+        pytest.skip("this batch uses the 16-wide V tile picked for a 64-lane wave")
     # One wave keeps the reference reduction order and separately rounded
     # conv products keep LLVM from contracting them into FMAs.
     B, T, H, HV, K, V, W, bias, lower, neg_slot, seed = _CASES[case_index]

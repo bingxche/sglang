@@ -149,8 +149,6 @@ SCALE_SHIFT_3D_CASES = [(1, 37, 5120), (2, 9, 1536), (1, 5, 3072), (1, 3, 96)]
 @pytest.mark.parametrize("scale_constant", [0, 1])
 def test_scale_shift_3d_tiling_is_bit_exact(shape, scale_constant):
     """The row tiling gives the bytes of the 128x128 tile it replaced."""
-    if _is_gfx1250():
-        pytest.skip("gfx1250 bf16 has its own kernel, without FMA contraction")
     batch, seq_len, hidden = shape
     x = torch.randn(shape, device=DEVICE, dtype=torch.bfloat16)
     scale = torch.randn((1, 1, hidden), device=DEVICE, dtype=torch.float32)

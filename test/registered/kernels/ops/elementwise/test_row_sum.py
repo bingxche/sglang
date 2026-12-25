@@ -2,7 +2,8 @@
 
 Column counts that are multiples of 16 are excluded: Triton specializes such a
 K and splits each row across lanes, which reorders its sum. The router top-k
-that row_sum serves is 8.
+that row_sum serves is 8. On gfx1250, 17 to 32 columns are excluded too: the
+padded row fills a 32-lane wave, which Triton reduces in AMD's own order.
 """
 
 import pytest
