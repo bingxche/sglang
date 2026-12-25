@@ -21,10 +21,13 @@ namespace sglang {
 #define SGL_ROCM_WARP_SIZE 64
 #endif
 constexpr int WARP_SIZE = SGL_ROCM_WARP_SIZE;
+// A partial wave would share its id with a whole one, and repeat or drop work.
+constexpr bool REQUIRE_WHOLE_WARPS = WARP_SIZE == 32;
 using BallotMask = uint64_t;
 constexpr BallotMask FULL_WARP_MASK = 0xFFFFFFFFFFFFFFFFull;
 #else
 constexpr int WARP_SIZE = 32;
+constexpr bool REQUIRE_WHOLE_WARPS = false;
 using BallotMask = unsigned int;
 constexpr BallotMask FULL_WARP_MASK = 0xFFFFFFFFu;
 #endif
@@ -477,6 +480,7 @@ __global__ void load_cache_to_device_buffer_spec_gather_kernel(
 
   const int warp_id = tid / WARP_SIZE;
   const int lane_id = tid % WARP_SIZE;
+  static_assert(!REQUIRE_WHOLE_WARPS || BLOCK_SIZE % WARP_SIZE == 0, "block size must be a multiple of the wave size");
   constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
   const int64_t total_warps = static_cast<int64_t>(gridDim.y) * NUM_WARPS;
   const int64_t global_warp = static_cast<int64_t>(blockIdx.y) * NUM_WARPS + warp_id;
