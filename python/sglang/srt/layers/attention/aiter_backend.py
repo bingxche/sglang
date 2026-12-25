@@ -2118,12 +2118,20 @@ class AiterAttnBackend(AttentionBackend):
                     q_u.shape[0],
                     self.forward_metadata.max_q_len,
                 )
-        k_paged = k_cache.view(
-            -1, self.page_size, layer.tp_k_head_num, layer.qk_head_dim
-        )
-        v_paged = v_cache.view(
-            -1, self.page_size, layer.tp_v_head_num, layer.v_head_dim
-        )
+        seqused_k = forward_batch.seq_lens
+        if self.kv_cache_is_vectorized_5d:
+            k_paged, v_paged = k_cache, v_cache
+            # aiter's gfx1250 kernels for this layout build with int32 lengths only.
+            seqused_k = seqused_k.to(torch.int32)
+            if self.kv_cache_dtype == fp8_dtype:
+                q_u, q_descale = self._quantize_q_fp8(q_u)
+        else:
+            k_paged = k_cache.view(
+                -1, self.page_size, layer.tp_k_head_num, layer.qk_head_dim
+            )
+            v_paged = v_cache.view(
+                -1, self.page_size, layer.tp_v_head_num, layer.v_head_dim
+            )
         if (
             q_descale is not None
             and self.muse_extend_gfx1250
@@ -2184,7 +2192,7 @@ class AiterAttnBackend(AttentionBackend):
             v=v_paged,
             out=o,
             cu_seqlens_q=cu_seqlens_q,
-            seqused_k=forward_batch.seq_lens,
+            seqused_k=seqused_k,
             max_seqlen_q=self.forward_metadata.max_q_len,
             max_seqlen_k=pt.shape[1] * self.page_size,
             softmax_scale=layer.scaling,
@@ -2196,6 +2204,7 @@ class AiterAttnBackend(AttentionBackend):
             k_descale=k_descale,
             v_descale=v_descale,
             sinks=sinks,
+            shuffled_kv_cache=self.kv_cache_is_vectorized_5d,
         )
         return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
 
@@ -5861,6 +5870,22 @@ class AiterAttnBackend(AttentionBackend):
                 return o.view(-1, layer.tp_q_head_num * layer.v_head_dim)
 
             if self.kv_cache_is_vectorized_5d:
+                if (
+                    is_gfx1250_supported()
+                    and not forward_batch.forward_mode.is_draft_extend_v2()
+                ):
+                    # aiter has no CK batch prefill for gfx1250; unified_attention
+                    # reads the 5D cache in place.
+                    return self._forward_extend_unified(
+                        q,
+                        layer,
+                        forward_batch,
+                        bs0,
+                        window_size,
+                        sinks,
+                        k_descale,
+                        v_descale,
+                    )
                 return forward_extend_vectorized_5d(
                     self,
                     q,

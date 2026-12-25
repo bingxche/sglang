@@ -24,12 +24,14 @@ try:
     # `from aiter.mha import ...` does NOT work — that module path only
     # exists as `aiter.ops.mha`.
     from aiter import mha_batch_prefill_func
+    from aiter.ops.triton.attention.unified_attention import unified_attention
     from aiter.ops.triton.gluon.pa_decode_gluon import (
         get_recommended_splits,
         pa_decode_gluon,
     )
 except ImportError:  # pragma: no cover - import-time guard mirrors aiter_backend
     mha_batch_prefill_func = None
+    unified_attention = None
     pa_decode_gluon = None
     get_recommended_splits = None
 
@@ -37,6 +39,7 @@ from sglang.kernels.ops.kvcache.shuffle_5d_cache import (
     launch_gather_shuffle_5d_to_linear,
 )
 from sglang.kernels.ops.quantization.fp8_kernel import fp8_dtype
+from sglang.srt.utils import is_gfx1250_supported
 
 if TYPE_CHECKING:
     from sglang.srt.layers.attention.aiter_backend import AiterAttnBackend
@@ -231,6 +234,9 @@ def forward_decode_vectorized_5d(
     forwarded; without them the kernel reads the fp8 bytes as fp8
     values without any dequant and produces garbage logits.
 
+    gfx1250 has no ``pa_decode_gluon`` build; ``unified_attention`` reads the
+    same 5D cache and page tables there.
+
     Writes the attention output into ``o`` in place (via a stride-0
     safe ``o.view``).
     """
@@ -261,6 +267,43 @@ def forward_decode_vectorized_5d(
     # Direct view of o as kernel output — saves a per-layer o.copy_ of
     # bs * H_q * D bf16 elementwise.
     o_view = o.view(-1, num_q_heads, layer.v_head_dim)
+
+    # For fp8 KV cache the kernel needs per-tensor dequant scales
+    # (key_scale / value_scale). Without them the fp8 bytes are
+    # interpreted as fp8 values with no dequant.
+    key_scale = None
+    value_scale = None
+    if backend.kv_cache_dtype == fp8_dtype:
+        key_scale = layer.k_scale if layer.k_scale is not None else backend.k_scale
+        value_scale = layer.v_scale if layer.v_scale is not None else backend.v_scale
+
+    if is_gfx1250_supported():
+        q_descale = None
+        if backend.kv_cache_dtype == fp8_dtype:
+            q_in, q_descale = backend._quantize_q_fp8(q_in)
+        unified_attention(
+            q=q_in,
+            k=k_cache,
+            v=v_cache,
+            out=o_view,
+            cu_seqlens_q=backend.forward_metadata.qo_indptr,
+            # aiter's gfx1250 kernels for this layout build with int32 lengths only.
+            seqused_k=forward_batch.seq_lens.to(torch.int32),
+            max_seqlen_q=1,
+            max_seqlen_k=block_tables_pa.shape[1] * backend.page_size,
+            softmax_scale=layer.scaling,
+            causal=True,
+            window_size=(sliding_window_arg - 1, 0) if is_swa_layer else (-1, -1),
+            block_table=block_tables_pa,
+            softcap=layer.logit_cap,
+            q_descale=q_descale,
+            k_descale=key_scale,
+            v_descale=value_scale,
+            sinks=sinks,
+            shuffled_kv_cache=True,
+        )
+        return
+
     exp_sums = torch.empty(
         (bs, num_kv_heads, max_part_num, q_group),
         dtype=torch.float32,
@@ -272,15 +315,6 @@ def forward_decode_vectorized_5d(
         dtype=q_in.dtype,
         device=q_in.device,
     )
-
-    # For fp8 KV cache the kernel needs per-tensor dequant scales
-    # (key_scale / value_scale). Without them the fp8 bytes are
-    # interpreted as fp8 values with no dequant.
-    key_scale = None
-    value_scale = None
-    if backend.kv_cache_dtype == fp8_dtype:
-        key_scale = layer.k_scale if layer.k_scale is not None else backend.k_scale
-        value_scale = layer.v_scale if layer.v_scale is not None else backend.v_scale
 
     pa_decode_gluon(
         output=o_view,
