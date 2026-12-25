@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import torch
 
-from sglang.srt.utils import is_gfx95_supported, is_hip
+from sglang.srt.utils import is_gfx95_supported, is_gfx1250_supported, is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.test_utils import CustomTestCase
 
@@ -391,6 +391,9 @@ def _model_inverse_rope(x, freqs_real, positions):
 
 
 @unittest.skipUnless(is_hip(), "HIP radix backend")
+@unittest.skipIf(
+    is_gfx1250_supported(), "aiter's gfx1250 sparse decode does not take this cache"
+)
 class TestDecodeSelectionOrder(CustomTestCase):
     """The HIP decode top-k must be ordered by position, not slot: the aiter sparse
     kernel sums in list order, so a slot-ordered row makes the attention bits depend
