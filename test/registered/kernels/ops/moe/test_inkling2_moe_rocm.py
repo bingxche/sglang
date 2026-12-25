@@ -6,6 +6,7 @@ import sys
 import pytest
 import torch
 
+from sglang.srt.utils import is_gfx1250_supported
 from sglang.test.ci.ci_register import register_amd_ci
 
 # backend-specific: the ROCm kernels and dispatch Inkling2 runs on MI35x
@@ -288,6 +289,7 @@ def test_router_matches_exact_sigmoid_selection():
         assert (w - w_ref).abs().max().item() < 1e-6
 
 
+@pytest.mark.skipif(is_gfx1250_supported(), reason="uses_k_groups never takes gfx1250")
 def test_dynamic_conv_projection_partials():
     """On ROCm the global layers' dynamic conv projections (4 outputs per rank) take
     the paired split-K partials path, which uses_k_groups otherwise leaves to
