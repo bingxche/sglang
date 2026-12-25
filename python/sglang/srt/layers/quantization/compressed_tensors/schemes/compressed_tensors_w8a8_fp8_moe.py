@@ -114,6 +114,10 @@ class CompressedTensorsW8A8Fp8MoE(CompressedTensorsMoEScheme):
             check_lora_marlin_fp8_moe_layer(
                 params_dtype, with_bias=extra_weight_attrs.get("with_bias", False)
             )
+        if is_gfx1250_supported() and extra_weight_attrs.get("with_bias"):
+            raise NotImplementedError(
+                "compressed-tensors FP8 experts do not support bias on gfx1250."
+            )
 
         params_dtype = torch.float8_e4m3fn
 

@@ -66,6 +66,11 @@ class QuarkW8A8FP8MoE(QuarkMoEScheme):
     ):
         from sglang.srt.layers.moe.fused_moe_triton import FusedMoeWeightScaleSupported
 
+        if _is_gfx1250 and extra_weight_attrs.get("with_bias"):
+            raise NotImplementedError(
+                "Quark FP8 experts do not support bias on gfx1250."
+            )
+
         params_dtype = torch.float8_e4m3fn
 
         # WEIGHTS

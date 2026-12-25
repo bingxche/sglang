@@ -54,22 +54,29 @@ class TestChannelQuantToTensorQuantBroadcast(CustomTestCase):
 class TestFallbackScaledMM(CustomTestCase):
     def test_scale_layouts_and_batched_inputs(self):
         """Per-channel scales come as [N, 1] from a checkpoint and as [1, N] from
-        online quantization; x_scale has one row per flattened token."""
+        online quantization; x_scale is [M] or [M, 1] over the flattened tokens."""
         n, k = 32, 16
         gen = torch.Generator().manual_seed(0)
         weight = torch.randint(-4, 5, (k, n), generator=gen).float()
         weight_scale = torch.arange(1, n + 1, dtype=torch.float32)
-        for lead in ((1,), (3,), (2, 1), (2, 3)):
+        # 32 tokens equal the output width, where a wrong axis still broadcasts.
+        for lead in ((1,), (3,), (32,), (2, 1), (2, 3)):
             x = torch.randint(-4, 5, (*lead, k), generator=gen).float()
             tokens = x.shape[:-1].numel()
             x_scale = torch.arange(1, tokens + 1, dtype=torch.float32)
             expected = (x * x_scale.view(*lead, 1)) @ (weight * weight_scale)
-            for scale_shape in ((n, 1), (1, n)):
-                with self.subTest(lead=lead, scale_shape=scale_shape):
+            for scale_shape, x_scale_shape in (
+                ((n, 1), (tokens, 1)),
+                ((1, n), (tokens, 1)),
+                ((n, 1), (tokens,)),
+            ):
+                with self.subTest(
+                    lead=lead, scale_shape=scale_shape, x_scale_shape=x_scale_shape
+                ):
                     out = _apply_fallback_scaled_mm(
                         x.view(-1, k).to(torch.float8_e4m3fn),
                         weight.to(torch.float8_e4m3fn),
-                        x_scale.view(-1, 1),
+                        x_scale.view(x_scale_shape),
                         weight_scale.view(scale_shape),
                         (tokens, k),
                         [*lead, n],

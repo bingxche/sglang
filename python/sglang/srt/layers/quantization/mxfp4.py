@@ -1384,12 +1384,15 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
             )
 
             if is_gfx1250_supported():
-                # Only GPT-OSS checkpoints interleave gate and up; the others keep
-                # halves even when the config keeps the default interleave flag.
+                # The Triton runner's rule: only GPT-OSS experts keep a checkpoint's
+                # interleaved rows. The others load w1 and w3 into halves, whatever
+                # the flag says; for SiTU gemm1_alpha is its beta.
+                config = layer.moe_runner_config
                 self._shuffle_aiter_gfx1250_weights(
                     layer,
                     gate_up_interleaved
-                    and layer.moe_runner_config.gemm1_alpha is not None,
+                    and config.activation == "silu"
+                    and config.gemm1_alpha is not None,
                 )
                 return
 
