@@ -70,7 +70,7 @@ class TestMxfp4MoELayout(CustomTestCase):
         init_single_process_dist(master_port=29643)
         cls.weights, cls.inputs = _checkpoint()
 
-    def _run(self, backend, use_aiter, w13_shape=None):
+    def _run(self, backend, use_aiter, w13_shape=None, **activation):
         from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
         from sglang.srt.layers.moe.topk import TopKConfig, select_experts
 
@@ -100,8 +100,7 @@ class TestMxfp4MoELayout(CustomTestCase):
                 quant_config=Mxfp4Config(is_checkpoint_mxfp4_serialized=True),
                 prefix="model.layers.0.mlp.experts",
                 with_bias=True,
-                gemm1_alpha=1.702,
-                gemm1_clamp_limit=10.0,
+                **(activation or {"gemm1_alpha": 1.702, "gemm1_clamp_limit": 10.0}),
             )
             experts = model.experts
             self.assertIs(type(experts.quant_method), Mxfp4MoEMethod)
@@ -140,6 +139,23 @@ class TestMxfp4MoELayout(CustomTestCase):
         self.assertEqual(experts.quant_method.runner.runner_backend.value, "aiter")
         for out, ref in zip(outputs, reference):
             assert_output_close(self, out, ref, cos_threshold=0.99)
+
+    @unittest.skipUnless(is_gfx1250_supported(), "checks the gfx1250 layout")
+    def test_aiter_reads_separate_gate_and_up_projections(self):
+        """DeepSeek's SiLU and Kimi-K3's SiTU load gate and up into the halves of w13,
+        and only K3 clears gate_up_interleaved."""
+        situ = {
+            "activation": "situ",
+            "gemm1_alpha": 4.0,
+            "gemm1_clamp_limit": 25.0,
+            "gate_up_interleaved": False,
+        }
+        for activation in ({"activation": "silu"}, situ):
+            with self.subTest(activation=activation["activation"]):
+                _, reference = self._run(MoeRunnerBackend.TRITON, False, **activation)
+                _, outputs = self._run(MoeRunnerBackend.AITER, True, **activation)
+                for out, ref in zip(outputs, reference):
+                    assert_output_close(self, out, ref, cos_threshold=0.99)
 
     def test_auto_with_aiter_env_matches_explicit_aiter(self):
         _, reference = self._run(MoeRunnerBackend.AITER, use_aiter=True)

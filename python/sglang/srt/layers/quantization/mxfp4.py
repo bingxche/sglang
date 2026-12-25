@@ -1384,7 +1384,13 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
             )
 
             if is_gfx1250_supported():
-                self._shuffle_aiter_gfx1250_weights(layer, gate_up_interleaved)
+                # Only GPT-OSS checkpoints interleave gate and up; the others keep
+                # halves even when the config keeps the default interleave flag.
+                self._shuffle_aiter_gfx1250_weights(
+                    layer,
+                    gate_up_interleaved
+                    and layer.moe_runner_config.gemm1_alpha is not None,
+                )
                 return
 
             if gate_up_interleaved:
@@ -1940,9 +1946,12 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
             # MXFP4 hard-codes Swiglu in the AITER kernel path, so the
             # checkpoint's "silu" has to be translated. K3's SiTU and Ergo's
             # non-gated ReLU² are the activations the kernel selects on its
-            # own -- leave them alone.
+            # own -- leave them alone. AITER's Swiglu is GPT-OSS's, and the
+            # gfx1250 kernel also has SiLU, so only gemm1_alpha asks for it there.
             aiter_config = moe_runner_config
-            if aiter_config.activation not in ("situ", "relu2"):
+            if aiter_config.activation not in ("situ", "relu2") and not (
+                is_gfx1250_supported() and aiter_config.gemm1_alpha is None
+            ):
                 aiter_config = replace(aiter_config, activation="swiglu")
             self.runner = MoeRunner(moe_runner_backend, aiter_config)
         elif (
@@ -2401,6 +2410,10 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
         w2_scale = moe_shuffle_scale(layer.w2_weight_scale.data, num_local_experts)
         layer.w13_weight_scale = torch.nn.Parameter(w13_scale, requires_grad=False)
         layer.w2_weight_scale = torch.nn.Parameter(w2_scale, requires_grad=False)
+        layer._derived_weight_cache_error = (
+            "Online weight updates are not supported with MXFP4 experts on gfx1250: "
+            "their weights and scales are shuffled in place for AITER at load."
+        )
 
     def _apply_aiter(self, layer, dispatch_output) -> CombineInput:
         """MXFP4 MoE via the AITER runner.
