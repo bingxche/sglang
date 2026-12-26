@@ -72,6 +72,15 @@ def _expect_raises(fn, needle):
         raise AssertionError(f"expected an error containing {needle!r}")
 
 
+def _open(*args, **kwargs):
+    """A communicator, opened once every rank has closed the previous one's buffers: hipIpcGetMemHandle
+    can fail on a buffer allocated while a peer still closes its mapping of a freed one."""
+    from sglang.kernels.ops.communication.quick_rs_ag_hip import QuickRsAg
+
+    dist.barrier()
+    return QuickRsAg(*args, **kwargs)
+
+
 def _check_fp_and_raw(qr, rank, world_size, device):
     from sglang.kernels.ops.communication import quick_rs_ag_hip as m
 
@@ -171,7 +180,7 @@ def _check_limits(rank, world_size, device):
     inputs = _all_inputs(world_size, (world_size * rows, hidden), seed=4, integer=True)
     ref = torch.stack(inputs).float().sum(0).bfloat16().to(device)
     full = inputs[rank].to(device)
-    with m.QuickRsAg(dist.group.WORLD, full.numel() * 2, level=m.FP) as qr:
+    with _open(dist.group.WORLD, full.numel() * 2, level=m.FP) as qr:
         bigger = torch.zeros(
             (world_size * (rows + 8), hidden), dtype=torch.bfloat16, device=device
         )
@@ -200,9 +209,7 @@ def _check_quantized(level_name, rank, world_size, device):
     )
     ref = torch.stack(inputs).float().sum(0).to(device)
     full = inputs[rank].to(device)
-    with m.QuickRsAg(
-        dist.group.WORLD, full.numel() * 2, level=getattr(m, level_name)
-    ) as qr:
+    with _open(dist.group.WORLD, full.numel() * 2, level=getattr(m, level_name)) as qr:
         rs = qr.reduce_scatter(full)
         ag = qr.all_gather(rs)
         torch.cuda.synchronize()
@@ -274,8 +281,8 @@ def _check_two_tiles(rank, world_size, device):
             )[rank].to(device)
             args = (dist.group.WORLD, full.numel() * 2, getattr(m, level_name))
             with (
-                m.QuickRsAg(*args, rs_two_tiles_min=0) as one,
-                m.QuickRsAg(*args, rs_two_tiles_min=1) as two,
+                _open(*args, rs_two_tiles_min=0) as one,
+                _open(*args, rs_two_tiles_min=1) as two,
             ):
                 for halo in (0, HALO_ROWS):
                     want = one.reduce_scatter(full, halo_rows=halo)
@@ -291,16 +298,16 @@ def _check_two_tiles(rank, world_size, device):
                 dist.barrier()
 
     _expect_raises(
-        lambda: m.QuickRsAg(dist.group.WORLD, 1 << 20, rs_two_tiles_min=rank % 2),
+        lambda: _open(dist.group.WORLD, 1 << 20, rs_two_tiles_min=rank % 2),
         "rs_two_tiles_min differs across ranks",
     )
     # max_bytes sets the buffer layout peers write into: a difference must fail to open, not corrupt a buffer
     _expect_raises(
-        lambda: m.QuickRsAg(dist.group.WORLD, (1 << 20) * (1 + rank % 2)),
+        lambda: _open(dist.group.WORLD, (1 << 20) * (1 + rank % 2)),
         "max_bytes differs across ranks",
     )
     gfx950 = torch.cuda.get_device_properties(device).gcnArchName.startswith("gfx950")
-    with m.QuickRsAg(dist.group.WORLD, 1 << 20) as qr:
+    with _open(dist.group.WORLD, 1 << 20) as qr:
         assert qr.rs_two_tiles_min == (512 if gfx950 and world_size == 8 else 0)
         dist.barrier()
 
@@ -318,7 +325,7 @@ def _run(rank: int, world_size: int, port: int) -> None:
     )
     try:
         # max_bytes is exactly the FP call's tensor: its last tile is partial, so the padded tiles must fit anyway
-        with m.QuickRsAg(
+        with _open(
             dist.group.WORLD, world_size * ROWS_PER_RANK * FP_HIDDEN * 2, level=m.FP
         ) as qr:
             _check_fp_and_raw(qr, rank, world_size, device)

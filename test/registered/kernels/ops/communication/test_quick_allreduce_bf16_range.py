@@ -50,6 +50,7 @@ def _run_bf16_range_test(rank: int, world_size: int, port: int) -> None:
         ]
         for quant_mode in ("FP", "INT8", "INT6", "INT4"):
             os.environ["ROCM_QUICK_REDUCE_QUANTIZATION"] = quant_mode
+            dist.barrier()  # see _open_comms
             quick_all_reduce = QuickAllReduce(group=dist.group.WORLD, device=device)
             assert not quick_all_reduce.disabled
             assert quick_all_reduce.use_fp16_kernels
@@ -91,6 +92,10 @@ def _open_comms(rank: int, world_size: int) -> tuple[int, int]:
     import sgl_kernel.allreduce as aot
 
     from sglang.kernels.ops.communication import quick_all_reduce_hip as jit
+
+    # Wait until every rank has closed the previous buffers: hipIpcGetMemHandle can fail
+    # on a buffer allocated while a peer still closes its mapping of a freed one.
+    dist.barrier()
 
     def open_comm(init, get_handle, open_handles):
         handle = init(rank, world_size, 128 << 20)
