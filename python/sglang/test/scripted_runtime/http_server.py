@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import multiprocessing as mp
 import os
 import tempfile
@@ -15,7 +16,12 @@ from sglang.kernels.ops.kv_canary._dispatch import use_torch_reference
 from sglang.srt.entrypoints.http_server import launch_server
 from sglang.srt.environ import envs
 from sglang.srt.managers.io_struct import sock_recv, sock_send, wrap_as_pickle
+from sglang.srt.mem_cache.cache_init_params import CacheInitParams
+from sglang.srt.mem_cache.unified_cache.tree_core_registry import (
+    select_tree_core_backend,
+)
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import kill_process_tree
 from sglang.srt.utils.device import get_device
 from sglang.srt.utils.network import get_free_port, get_zmq_socket_on_host
 from sglang.test.scripted_runtime.io_struct import (
@@ -33,6 +39,7 @@ DEFAULT_RUN_TIMEOUT_S: float = 120.0
 
 CANARY_REFERENCE_TIMEOUT_SCALE: float = 4.0
 SHUTDOWN_JOIN_TIMEOUT_S: float = 60.0
+TREE_CORE_BUILD_TIMEOUT_S: float = 600.0
 LISTENER_ACCEPT_TIMEOUT_S: float = 300.0
 HTTP_READY_TIMEOUT_S: float = 300.0
 HTTP_READY_POLL_INTERVAL_S: float = 0.5
@@ -67,6 +74,8 @@ class ScriptedHttpServer:
 
     @classmethod
     def start(cls, **engine_kwargs: Any) -> ScriptedHttpServer:
+        if _loads_rust_tree_core(engine_kwargs):
+            _build_tree_core_extension()
         out_of_band_error_path = _create_oob_error_file()
 
         ctx = zmq.Context()
@@ -226,6 +235,46 @@ class ScriptedHttpServer:
         if process.is_alive():
             process.kill()
             process.join(timeout=10.0)
+
+
+def _loads_rust_tree_core(engine_kwargs: Dict[str, Any]) -> bool:
+    params = CacheInitParams(
+        disable=False,
+        req_to_token_pool=None,
+        token_to_kv_pool_allocator=None,
+        page_size=1,
+        enable_session_radix_cache=engine_kwargs.get(
+            "enable_session_radix_cache", False
+        ),
+    )
+    return (
+        envs.SGLANG_RUST_BUILD_MODE.get() == "auto"
+        and select_tree_core_backend(params) == "rust"
+    )
+
+
+@functools.cache
+def _build_tree_core_extension() -> None:
+    """Build the Rust TreeCore the server loads before its handshake: from source that takes
+    minutes, which would count against LISTENER_ACCEPT_TIMEOUT_S."""
+    build = mp.get_context("spawn").Process(
+        target=_import_tree_core_extension, name="scripted-runtime-rust-build"
+    )
+    build.start()
+    build.join(timeout=TREE_CORE_BUILD_TIMEOUT_S)
+    if build.is_alive():
+        kill_process_tree(build.pid)  # cargo and rustc too
+        raise TimeoutError(
+            f"building the Rust TreeCore took more than {TREE_CORE_BUILD_TIMEOUT_S}s"
+        )
+    if build.exitcode != 0:
+        raise RuntimeError(
+            "could not build the Rust TreeCore, its traceback is in the output above"
+        )
+
+
+def _import_tree_core_extension() -> None:
+    import sglang.test.kits.unified_radix_cache.rust_unified_tree_core_inspector  # noqa: F401
 
 
 def _create_oob_error_file() -> Path:
