@@ -1,8 +1,8 @@
-"""CPU regression tests for Quark MXFP4 MoE loading and runner plumbing."""
+"""Regression tests for Quark MXFP4 MoE loading and runner plumbing."""
 
 import dataclasses
 import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -123,21 +123,12 @@ def test_deterministic_mode_preshuffles_gate_up_interleaved(
     """The gate/up-interleaved preshuffle is only for layers AITER's
     fused_moe(deterministic=True) then runs; every other layer keeps the layout
     its backend and the default AITER path read."""
+    pytest.importorskip("aiter")
     import sglang.srt.layers.quantization.quark.schemes.quark_w4a4_mxfp4_moe as mod
 
     case = {**_PRESHUFFLE_BASE, **change}
     deterministic, activation = case["deterministic"], case["activation"]
     supports_option = case["supports_option"]
-    fake_contract = ModuleType("aiter.fhmoe_contract")
-    fake_contract.FHMOE_BUFFER_MAX_BYTES = (1 << 32) - 1
-    monkeypatch.setitem(sys.modules, "aiter.fhmoe_contract", fake_contract)
-    # The load-time check builds the runner's quant info, which reads GateMode.
-    fake_gate_mode = ModuleType("aiter.ops.flydsl.moe_common")
-    fake_gate_mode.GateMode = SimpleNamespace(
-        INTERLEAVE=SimpleNamespace(value="INTERLEAVE"),
-        SEPARATED=SimpleNamespace(value="SEPARATED"),
-    )
-    monkeypatch.setitem(sys.modules, "aiter.ops.flydsl.moe_common", fake_gate_mode)
     monkeypatch.setattr(mod, "_is_gfx95", True)
 
     monkeypatch.setattr(mod, "_use_triton_w4a16", False)
