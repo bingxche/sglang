@@ -24,6 +24,8 @@ from sglang.test.test_utils import CustomTestCase, publish_build_topology
 register_amd_ci(est_time=240, suite="base-c-test-large-8-gpu-amd")
 
 HIDDEN_DIMS = [2880, 4096, 5120, 6144, 7168, 8192]
+# gfx1250 defaults to CustomAllReduceV2 at TP2/TP4; these tests are for AITER's kernels.
+AITER_AR_ENV = {"SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2": "0"}
 
 
 def _run_residual_accuracy_check():
@@ -215,7 +217,7 @@ class TestAiterAllreduceFusionAmd(unittest.TestCase):
                 str(csv_path),
             ]
 
-            env = os.environ.copy()
+            env = os.environ | AITER_AR_ENV
             result = subprocess.run(
                 cmd,
                 cwd=str(repo_root),
@@ -251,11 +253,12 @@ class TestAiterAllreduceFusionAmd(unittest.TestCase):
         )
 
     def test_fused_ar_rms_benchmark(self):
-        if self._gpu_count() < 8:
-            self.skipTest("This test requires at least 8 GPUs.")
+        nproc = 8 if self._gpu_count() >= 8 else 4
+        if self._gpu_count() < nproc:
+            self.skipTest("This test requires at least 4 GPUs.")
 
         rows = self._run_benchmark(
-            nproc=8,
+            nproc=nproc,
             prefill_shapes="128x7168,512x7168,2048x7168,4096x7168,5120x7168",
             decode_shapes="1x7168,8x7168,64x7168,512x7168",
         )
@@ -338,7 +341,7 @@ class TestAiterAllreduceFusionAmd(unittest.TestCase):
         result = subprocess.run(
             cmd,
             cwd=str(Path(__file__).resolve().parents[3]),
-            env=os.environ.copy(),
+            env=os.environ | AITER_AR_ENV,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

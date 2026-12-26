@@ -10,6 +10,7 @@ from sglang.test.server_fixtures.disaggregation_fixture import (
 from sglang.test.test_utils import (
     DEFAULT_SMALL_MODEL_NAME_FOR_TEST,
     DEFAULT_TIMEOUT_FOR_SERVER_LAUNCH,
+    get_gpu_count,
     popen_launch_pd_server,
     try_cached_model,
 )
@@ -169,10 +170,11 @@ class TestMoriTransferEngineE2E(MoriTransferEngineBase):
 
 class TestMoriTransferEngineTPMismatchE2E(MoriTransferEngineBase):
     port_delta = 10
-    prefill_tp = 2
-    decode_tp = 4
-    decode_base_gpu_id = 2
-    required_gpus = 6
+    # TP2 -> TP4, or TP1 -> TP2 with fewer than 6 GPUs.
+    prefill_tp = 2 if get_gpu_count() >= 6 else 1
+    decode_tp = 2 * prefill_tp
+    decode_base_gpu_id = prefill_tp
+    required_gpus = prefill_tp + decode_tp
 
     def test_generate_smoke_tp_mismatch(self):
         self._assert_generate_smoke()
