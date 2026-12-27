@@ -110,7 +110,7 @@ class TestGptOssW4A8FlydslMoEGfx1250(CustomTestCase):
         cls.scheme_module = quark_w4a8_mxfp4_moe
         cls.gen = torch.Generator(device="cuda").manual_seed(0)
 
-    def _random_loaded_weights(self, inter: int):
+    def _random_loaded_weights(self, inter: int, num_experts: int = _NUM_EXPERTS):
         """What the Quark loader leaves in the layer: gate/up separated."""
 
         def fp4(*shape):
@@ -128,12 +128,12 @@ class TestGptOssW4A8FlydslMoEGfx1250(CustomTestCase):
             return torch.randn(shape, generator=self.gen, device="cuda")
 
         return dict(
-            w13_weight=fp4(_NUM_EXPERTS, 2 * inter, _HIDDEN // 2),
-            w13_weight_scale=e8m0(_NUM_EXPERTS, 2 * inter, _HIDDEN // 32),
-            w13_weight_bias=randn(_NUM_EXPERTS, 2 * inter),
-            w2_weight=fp4(_NUM_EXPERTS, _HIDDEN, inter // 2),
-            w2_weight_scale=e8m0(_NUM_EXPERTS, _HIDDEN, inter // 32),
-            w2_weight_bias=2 * randn(_NUM_EXPERTS, _HIDDEN),
+            w13_weight=fp4(num_experts, 2 * inter, _HIDDEN // 2),
+            w13_weight_scale=e8m0(num_experts, 2 * inter, _HIDDEN // 32),
+            w13_weight_bias=randn(num_experts, 2 * inter),
+            w2_weight=fp4(num_experts, _HIDDEN, inter // 2),
+            w2_weight_scale=e8m0(num_experts, _HIDDEN, inter // 32),
+            w2_weight_bias=2 * randn(num_experts, _HIDDEN),
         )
 
     def _make_layer(self, loaded: dict, flydsl: bool):
@@ -152,7 +152,7 @@ class TestGptOssW4A8FlydslMoEGfx1250(CustomTestCase):
         with torch.device("cuda"):
             scheme.create_weights(
                 layer,
-                num_experts=_NUM_EXPERTS,
+                num_experts=loaded["w2_weight"].shape[0],
                 hidden_size=_HIDDEN,
                 intermediate_size_per_partition=inter,
                 params_dtype=torch.bfloat16,
@@ -172,14 +172,14 @@ class TestGptOssW4A8FlydslMoEGfx1250(CustomTestCase):
         )
         return scheme, layer
 
-    def _inputs(self, num_tokens: int):
+    def _inputs(self, num_tokens: int, num_experts: int = _NUM_EXPERTS):
         x = torch.randn(num_tokens, _HIDDEN, generator=self.gen, device="cuda")
         x = x.clamp(-6, 6).bfloat16()
         # Distinct logits: bf16 ties at the 4th/5th expert would let the Triton
         # routing and torch.topk pick different, equally valid experts.
         logits = torch.stack(
             [
-                torch.randperm(_NUM_EXPERTS, generator=self.gen, device="cuda")
+                torch.randperm(num_experts, generator=self.gen, device="cuda")
                 for _ in range(num_tokens)
             ]
         )
@@ -211,8 +211,8 @@ class TestGptOssW4A8FlydslMoEGfx1250(CustomTestCase):
             **stock,
         )
 
-    def _check_switch(self, inter: int):
-        loaded = self._random_loaded_weights(inter)
+    def _check_switch(self, inter: int, num_experts: int = _NUM_EXPERTS):
+        loaded = self._random_loaded_weights(inter, num_experts)
         stock = dict(
             zip(
                 loaded.keys(),
@@ -231,7 +231,7 @@ class TestGptOssW4A8FlydslMoEGfx1250(CustomTestCase):
 
         for num_tokens in (1, _MIN_TOKENS - 1, _MIN_TOKENS, _MIN_TOKENS + 1, 1024):
             with self.subTest(inter=inter, num_tokens=num_tokens):
-                x, router_logits = self._inputs(num_tokens)
+                x, router_logits = self._inputs(num_tokens, num_experts)
                 out = self._apply(scheme, layer, x, router_logits)
                 self.assertEqual(tuple(out.shape), (num_tokens, _HIDDEN))
                 self.assertTrue(torch.isfinite(out).all())
@@ -258,7 +258,10 @@ class TestGptOssW4A8FlydslMoEGfx1250(CustomTestCase):
         self._check_switch(inter=2880)
 
     def test_switch_tp2_intermediate(self):
-        self._check_switch(inter=1440)
+        # A server runs one TP size. This process runs two, and aiter caches the
+        # a8w4 GEMM without N in its key: GEMM 1 here (N = 3072) would get the TP1
+        # kernel (N = 6144). The expert count is in the key, so use another one.
+        self._check_switch(inter=1440, num_experts=2 * _NUM_EXPERTS)
 
     def test_switch_off_keeps_the_stock_path(self):
         loaded = self._random_loaded_weights(1440)
