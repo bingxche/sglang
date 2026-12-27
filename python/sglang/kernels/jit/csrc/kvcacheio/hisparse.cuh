@@ -16,11 +16,18 @@
 namespace sglang {
 
 #ifdef USE_ROCM
-constexpr int WARP_SIZE = 64;
+// The JIT passes the wave size on wave32 GPUs (gfx1250); wave64 keeps this default.
+#ifndef SGL_ROCM_WARP_SIZE
+#define SGL_ROCM_WARP_SIZE 64
+#endif
+constexpr int WARP_SIZE = SGL_ROCM_WARP_SIZE;
+// A partial wave would share its id with a whole one, and repeat or drop work.
+constexpr bool REQUIRE_WHOLE_WARPS = WARP_SIZE == 32;
 using BallotMask = uint64_t;
 constexpr BallotMask FULL_WARP_MASK = 0xFFFFFFFFFFFFFFFFull;
 #else
 constexpr int WARP_SIZE = 32;
+constexpr bool REQUIRE_WHOLE_WARPS = false;
 using BallotMask = unsigned int;
 constexpr BallotMask FULL_WARP_MASK = 0xFFFFFFFFu;
 #endif
@@ -252,6 +259,7 @@ __global__ __launch_bounds__(BLOCK_SIZE, 1) void transfer_cache_dsv4_mla_kernel(
     uint32_t num_items,
     uint32_t num_layers) {
   const int global_tid = blockIdx.x * blockDim.x + threadIdx.x;
+  static_assert(!REQUIRE_WHOLE_WARPS || BLOCK_SIZE % WARP_SIZE == 0, "block size must be a multiple of the wave size");
   constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
   const int total_warps = gridDim.x * NUM_WARPS;
 
@@ -411,6 +419,7 @@ __global__ void load_cache_to_device_buffer_kernel(
   // Cache residency and LRU replacement remain token-granular even when the
   // sparse-attention selection arrives as block ids.
   constexpr int NUM_TOP_K_TOKENS = NUM_TOP_K * (TopKIsBlocks ? SPARSE_BLOCK_SIZE : 1);
+  static_assert(!REQUIRE_WHOLE_WARPS || BLOCK_SIZE % WARP_SIZE == 0, "block size must be a multiple of the wave size");
   constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
   constexpr int NUM_TOKEN_CHUNKS = (NUM_TOP_K_TOKENS + WARP_SIZE - 1) / WARP_SIZE;
   constexpr int NUM_BUFFER_CHUNKS = (HOT_BUFFER_SIZE + WARP_SIZE - 1) / WARP_SIZE;
@@ -958,6 +967,7 @@ __global__ __launch_bounds__(BLOCK_SIZE, 1) void copy_cache_planned_kernel(
     void* __restrict__ device_buffer_v,
     int64_t plan_stride,
     int64_t item_size_bytes) {
+  static_assert(!REQUIRE_WHOLE_WARPS || BLOCK_SIZE % WARP_SIZE == 0, "block size must be a multiple of the wave size");
   constexpr int NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
   const int lane_id = threadIdx.x % WARP_SIZE;
   const int warp_global = blockIdx.x * NUM_WARPS + threadIdx.x / WARP_SIZE;
