@@ -145,5 +145,58 @@ class TestFp8LinearMethodDispatchGfx1250(CustomTestCase):
                 self.assertFalse(Fp8LinearMethod(config).use_gfx1250_triton_fp8)
 
 
+@unittest.skipUnless(is_gfx1250_supported(), "requires an AMD gfx1250 GPU")
+class TestPerChannelFp8LinearGfx1250(CustomTestCase):
+    """LLM linears with per-token activations and per-channel weights."""
+
+    N, K = 1024, 2048
+
+    def _check(self, apply_layer, weight):
+        for lead in ((1,), (33,), (2, 5)):
+            with self.subTest(lead=lead):
+                x = torch.randn(*lead, self.K, device="cuda", dtype=torch.bfloat16)
+                out, ref = apply_layer(x), x.float() @ weight.float().t()
+                self.assertEqual(out.shape, ref.shape)
+                rel = ((out.float() - ref).norm() / ref.norm()).item()
+                self.assertLess(rel, 0.05)
+
+    def _layer(self):
+        torch.manual_seed(0)
+        layer = torch.nn.Module()
+        weight = torch.randn(self.N, self.K, device="cuda", dtype=torch.bfloat16)
+        layer.logical_widths = [self.N]
+        layer.orig_dtype = torch.bfloat16
+        return layer, weight * 0.02
+
+    def test_compressed_tensors_checkpoint(self):
+        from compressed_tensors.quantization import QuantizationArgs
+
+        from sglang.srt.layers.quantization.compressed_tensors.schemes import (
+            CompressedTensorsW8A8Fp8,
+        )
+        from sglang.srt.runtime_context import get_context
+
+        layer, weight = self._layer()
+        quantized, scale = _quantize_weight(weight)
+        layer.weight = torch.nn.Parameter(quantized, requires_grad=False)
+        layer.weight_scale = torch.nn.Parameter(scale[:, None], requires_grad=False)
+        scheme = CompressedTensorsW8A8Fp8(
+            QuantizationArgs(num_bits=8, type="float", strategy="channel"), False
+        )
+        with get_context().override_server_args(model_path="dummy"):
+            scheme.process_weights_after_loading(layer)
+            self._check(lambda x: scheme.apply_weights(layer, x), weight)
+
+    def test_online_per_token(self):
+        from sglang.srt.layers.quantization.fp8 import Fp8Config, Fp8LinearMethod
+
+        layer, weight = self._layer()
+        layer.weight = torch.nn.Parameter(weight.clone(), requires_grad=False)
+        method = Fp8LinearMethod(Fp8Config(is_checkpoint_fp8_serialized=False))
+        method.use_aiter_fp8_per_token = True  # SGLANG_USE_AITER_FP8_PER_TOKEN=1
+        method.process_weights_after_loading(layer)
+        self._check(lambda x: method.apply(layer, x), weight)
+
+
 if __name__ == "__main__":
     unittest.main()

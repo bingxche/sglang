@@ -35,7 +35,7 @@ from sglang.srt.layers.quantization.utils import (
     swap_w13_to_w31,
 )
 from sglang.srt.layers.utils.common import set_weight_attrs
-from sglang.srt.utils import is_sail, is_xpu
+from sglang.srt.utils import is_gfx1250_supported, is_sail, is_xpu
 from sglang.srt.utils.aiter import use_aiter
 
 if TYPE_CHECKING:
@@ -49,7 +49,8 @@ __all__ = ["CompressedTensorsW8A8Fp8MoE"]
 
 _is_xpu = is_xpu()
 _is_sail = is_sail()
-_use_aiter = use_aiter()
+# aiter has no FP8 MoE kernel on gfx1250
+_use_aiter = use_aiter() and not is_gfx1250_supported()
 
 if _use_aiter:
     from aiter.ops.shuffle import shuffle_weight
@@ -112,6 +113,10 @@ class CompressedTensorsW8A8Fp8MoE(CompressedTensorsMoEScheme):
         if self.use_marlin:
             check_lora_marlin_fp8_moe_layer(
                 params_dtype, with_bias=extra_weight_attrs.get("with_bias", False)
+            )
+        if is_gfx1250_supported() and extra_weight_attrs.get("with_bias"):
+            raise NotImplementedError(
+                "compressed-tensors FP8 experts do not support bias on gfx1250."
             )
 
         params_dtype = torch.float8_e4m3fn
@@ -420,6 +425,11 @@ class CompressedTensorsW8A8Fp8MoE(CompressedTensorsMoEScheme):
             else:
                 moe_runner_backend = MoeRunnerBackend.TRITON
 
+        if moe_runner_backend.is_aiter() and is_gfx1250_supported():
+            raise ValueError(
+                "aiter has no FP8 MoE kernel on gfx1250; use --moe-runner-backend "
+                "auto or triton."
+            )
         if (
             moe_runner_backend.is_aiter()
             or moe_runner_backend.is_triton()
