@@ -8,7 +8,7 @@ from unittest import mock
 import torch
 
 from sglang.srt.mem_cache.kv.router import PlainPoolRouter
-from sglang.srt.utils import is_hip
+from sglang.srt.utils import is_gfx1250_supported, is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.test_utils import CustomTestCase
 
@@ -135,7 +135,11 @@ class TestAiterFP8QUnifiedAttention(CustomTestCase):
         return backend, layer, forward_batch, q
 
     def test_q_quantization_is_isolated_to_unified_attention(self):
-        for branch in ("mla", "vectorized", "unified", "legacy"):
+        branches = ("mla", "vectorized", "unified")
+        # The backend rejects paged_attention_ragged on gfx1250.
+        if not is_gfx1250_supported():
+            branches += ("legacy",)
+        for branch in branches:
             with self.subTest(branch=branch):
                 backend, layer, forward_batch, q = self._make_backend_case(branch)
                 original_q = q.reshape(q.shape[0], -1).clone()
