@@ -95,7 +95,7 @@ def _on_kernel_load(module, function, name, metadata_group, hash) -> None:
     if not _serving_started:
         return
 
-    if is_gfx1250_supported():
+    if is_gfx1250_supported() and not torch.cuda.is_current_stream_capturing():
         # The ROCm runtime flushes the GPU's code cache when it loads a kernel. On
         # gfx1250 that flush can hang for good while other work is in flight.
         torch.cuda.synchronize()
